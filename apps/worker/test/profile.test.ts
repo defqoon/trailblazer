@@ -43,10 +43,12 @@ describe("profile & dexa routes", () => {
     expect(day.targets.bmr.source).toBe("dexa_bmr");
     expect(day.targets.bmr.bmrKcal).toBe(1840);
 
-    // Profile now lists the DEXA scan and updated dexa flag
+    // Profile now lists the DEXA scan and automatically updated bodyFatPct, weightKg (61.5 + 12.4 = 73.9), and dexa flag
     const after = (await (await call("/profile")).json()) as ProfileDto;
     expect(after.dexaScans).toHaveLength(1);
     expect(after.profile?.dexa).toEqual({ recent: true, date: "2026-11-20" });
+    expect(after.profile?.bodyFatPct).toBe(16.2);
+    expect(after.profile?.weightKg).toBe(73.9);
 
     // Delete DEXA scan
     const delRes = await call(`/dexa/${scan.id}`, { method: "DELETE" });

@@ -121,5 +121,6 @@ export interface ProfileDto {
   profile: AthleteProfile | null;
   completed: boolean;
   latestScaleWeightKg: number | null;
+  latestScaleFatPct: number | null;
   dexaScans: DexaScanDto[];
 }

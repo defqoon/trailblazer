@@ -27,6 +27,48 @@ export function useSaveProfile() {
   });
 }
 
+/** Center-crop and compress an avatar photo client-side (512×512 JPEG). */
+async function compressAvatar(file: File): Promise<File> {
+  if (!file.type.startsWith("image/")) return file;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const side = Math.min(bitmap.width, bitmap.height);
+    const sx = Math.floor((bitmap.width - side) / 2);
+    const sy = Math.floor((bitmap.height - side) / 2);
+    const out = Math.min(512, side);
+    const canvas = document.createElement("canvas");
+    canvas.width = out;
+    canvas.height = out;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(bitmap, sx, sy, side, side, 0, 0, out, out);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    if (!blob) return file;
+    return new File([blob], "avatar.jpg", { type: "image/jpeg" });
+  } catch {
+    return file;
+  }
+}
+
+export function useUploadAvatar() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (file: File): Promise<ProfileDto> => {
+      const compressed = await compressAvatar(file);
+      const form = new FormData();
+      form.append("file", compressed);
+      const res = await fetch("/api/profile/avatar", {
+        method: "POST",
+        body: form,
+        credentials: "same-origin",
+      });
+      if (!res.ok) throw new ApiError(res.status, await res.text());
+      return res.json() as Promise<ProfileDto>;
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["profile"] }),
+  });
+}
+
 export function useUploadDexa() {
   const qc = useQueryClient();
   return useMutation({
@@ -41,7 +83,10 @@ export function useUploadDexa() {
       if (!res.ok) throw new ApiError(res.status, await res.text());
       return res.json() as Promise<{ scan: DexaScanDto }>;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["profile"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["profile"] });
+      qc.invalidateQueries({ queryKey: ["nutrition"] });
+    },
   });
 }
 

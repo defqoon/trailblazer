@@ -64,6 +64,8 @@ export const athleteProfileSchema = z.object({
   experience: z.enum(["beginner", "intermediate", "advanced"]),
   weightKg: z.number().min(30).max(250),
   heightCm: z.number().min(100).max(240).nullable().optional(),
+  bodyFatPct: z.number().min(2).max(70).nullable().optional(),
+  avatarKey: z.string().max(300).nullable().optional(),
   profileUpdatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
   current: z.object({
     weeklyHours: z.number().min(0).max(30),
@@ -309,6 +311,7 @@ export const basicProfileUpdateSchema = z.object({
   sex: z.enum(["male", "female", "unspecified"]),
   weightKg: z.number().min(30).max(250),
   heightCm: z.number().min(100).max(240).nullable().optional(),
+  bodyFatPct: z.number().min(2).max(70).nullable().optional(),
 });
 export type BasicProfileUpdate = z.infer<typeof basicProfileUpdateSchema>;
 
