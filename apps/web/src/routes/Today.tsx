@@ -1,8 +1,17 @@
+import type { MealType } from "@trailblazer/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { Badge, Button, Card } from "../components/ui";
 import { api } from "../lib/api";
 import { localIsoDate, useNutritionDay } from "../lib/nutrition";
+
+const MEAL_LABELS: Record<MealType, string> = {
+  breakfast: "Breakfast",
+  lunch: "Lunch",
+  dinner: "Dinner",
+  snack: "Snack",
+  during_activity: "Fueling",
+};
 
 export function TodayPage() {
   const today = localIsoDate();
@@ -16,7 +25,7 @@ export function TodayPage() {
       : 0;
 
   return (
-    <section className="space-y-4 pt-2">
+    <section className="space-y-4 pt-2 pb-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold">Today</h1>
         {me.data && <span className="text-xs text-rock">{me.data.email}</span>}
@@ -31,23 +40,37 @@ export function TodayPage() {
       {day && (
         <>
           <Card className="space-y-3">
-            <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-start justify-between gap-2">
               <div>
-                <p className="text-xs uppercase tracking-wide text-rock">Calorie budget</p>
-                <p className="text-2xl font-bold text-pine dark:text-emerald-200">
+                <p className="text-xs uppercase tracking-wide text-rock">Calories eaten today</p>
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <p className="text-3xl font-bold tracking-tight text-pine dark:text-emerald-200">
+                    {Math.round(day.totals.kcal)} kcal
+                  </p>
+                  <span className="text-xs text-rock">/ {day.targets.adjustedKcal} kcal</span>
+                </div>
+                <p
+                  className={`mt-0.5 text-xs font-medium ${
+                    day.remainingKcal < 0
+                      ? "text-ember"
+                      : day.alertTriggered
+                        ? "text-amber-600 dark:text-amber-400"
+                        : "text-moss dark:text-emerald-300"
+                  }`}
+                >
                   {day.remainingKcal >= 0
                     ? `${Math.round(day.remainingKcal)} kcal left`
-                    : `${Math.abs(Math.round(day.remainingKcal))} kcal over`}
+                    : `${Math.abs(Math.round(day.remainingKcal))} kcal over target`}
                 </p>
               </div>
               <Link to="/food">
-                <Button className="min-h-9 px-3 text-xs">Log meal</Button>
+                <Button className="min-h-9 px-3 text-xs">+ Log meal</Button>
               </Link>
             </div>
 
-            <div className="h-2 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
+            <div className="h-2.5 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
               <div
-                className={`h-full rounded-full ${
+                className={`h-full rounded-full transition-all ${
                   day.remainingKcal < 0 ? "bg-ember" : day.alertTriggered ? "bg-amber-500" : "bg-pine dark:bg-emerald-400"
                 }`}
                 style={{ width: `${usedPct}%` }}
@@ -56,7 +79,7 @@ export function TodayPage() {
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-rock">
               <span>
-                Goal {day.targets.baseKcal} + Workouts {day.targets.workoutCreditKcal} − Food {day.totals.kcal}
+                Goal {day.targets.baseKcal} + Workouts {day.targets.workoutCreditKcal} ({usedPct}%)
               </span>
               <span>
                 P {Math.round(day.totals.proteinG)}/{day.targets.macros.proteinG}g · C {Math.round(day.totals.carbsG)}/
@@ -69,6 +92,39 @@ export function TodayPage() {
                 <span className="font-semibold">{day.recommendations[0].title}: </span>
                 <span className="text-rock">{day.recommendations[0].body}</span>
               </div>
+            )}
+          </Card>
+
+          {/* Today's logged meals summary */}
+          <Card className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold">
+                Today's meals ({day.entries.length})
+              </h2>
+              <Link to="/food" className="text-xs font-medium text-pine hover:underline dark:text-emerald-300">
+                View & log →
+              </Link>
+            </div>
+            {day.entries.length === 0 ? (
+              <p className="text-xs text-rock">
+                No meals logged yet today. Tap <strong className="text-neutral-800 dark:text-neutral-200">+ Log meal</strong> to snap a photo, dictate, or repeat a past meal.
+              </p>
+            ) : (
+              <ul className="divide-y divide-black/10 dark:divide-white/10">
+                {day.entries.map((entry) => (
+                  <li key={entry.id} className="flex items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                    <div className="flex min-w-0 items-center gap-2">
+                      {entry.meal && <Badge>{MEAL_LABELS[entry.meal]}</Badge>}
+                      <span className="truncate text-xs text-neutral-800 dark:text-neutral-200">
+                        {entry.description}
+                      </span>
+                    </div>
+                    <span className="shrink-0 text-xs font-semibold">
+                      {Math.round(entry.kcal)} kcal
+                    </span>
+                  </li>
+                ))}
+              </ul>
             )}
           </Card>
 

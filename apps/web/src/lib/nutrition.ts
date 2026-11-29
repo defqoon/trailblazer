@@ -5,6 +5,8 @@ import type {
   FoodEntryDto,
   FoodEntryUpdate,
   FoodEstimateResponseDto,
+  FoodPresetsResponseDto,
+  FoodTranscribeResponseDto,
   ManualWeight,
   MealType,
   NutritionDayDto,
@@ -104,6 +106,17 @@ export function useEstimateFood() {
   });
 }
 
+export function useFoodPresets(meal?: MealType, q?: string) {
+  const params = new URLSearchParams();
+  if (meal) params.set("meal", meal);
+  if (q?.trim()) params.set("q", q.trim());
+  const qs = params.toString();
+  return useQuery({
+    queryKey: ["food", "presets", meal ?? null, q?.trim() ?? ""],
+    queryFn: () => api<FoodPresetsResponseDto>(`/food/presets${qs ? `?${qs}` : ""}`),
+  });
+}
+
 export function useSaveFoodEntry() {
   const qc = useQueryClient();
   return useMutation({
@@ -112,7 +125,10 @@ export function useSaveFoodEntry() {
         method: "POST",
         body: JSON.stringify(entry),
       }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["nutrition"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["nutrition"] });
+      qc.invalidateQueries({ queryKey: ["food", "presets"] });
+    },
   });
 }
 
@@ -124,7 +140,10 @@ export function useUpdateFoodEntry() {
         method: "PATCH",
         body: JSON.stringify(patch),
       }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["nutrition"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["nutrition"] });
+      qc.invalidateQueries({ queryKey: ["food", "presets"] });
+    },
   });
 }
 
@@ -132,7 +151,10 @@ export function useDeleteFoodEntry() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: number) => api<{ ok: boolean }>(`/food/entries/${id}`, { method: "DELETE" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["nutrition"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["nutrition"] });
+      qc.invalidateQueries({ queryKey: ["food", "presets"] });
+    },
   });
 }
 
@@ -166,18 +188,48 @@ export function useImportRenphoCsv() {
   });
 }
 
+type SpeechRecognitionResultLike = ArrayLike<{ transcript: string }> & { isFinal?: boolean };
+
 type SpeechRecognitionCtor = new () => {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
-  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onresult: ((ev: { resultIndex?: number; results: ArrayLike<SpeechRecognitionResultLike> }) => void) | null;
   onerror: ((ev: { error: string }) => void) | null;
   onend: (() => void) | null;
   start(): void;
   stop(): void;
 };
 
-/** Browser/WebView speech-to-text helper with graceful fallback. */
+async function transcribeAudioBlob(blob: Blob): Promise<string> {
+  const mime = blob.type || "audio/webm";
+  const ext = mime.includes("mp4") ? "m4a" : mime.includes("ogg") ? "ogg" : "webm";
+  const form = new FormData();
+  form.append("audio", new File([blob], `dictation.${ext}`, { type: mime }));
+  const res = await fetch("/api/food/transcribe", {
+    method: "POST",
+    body: form,
+    credentials: "same-origin",
+  });
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  const data = (await res.json()) as FoodTranscribeResponseDto;
+  return data.transcript.trim();
+}
+
+function pickRecorderMimeType(): string | undefined {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return undefined;
+  }
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+  return candidates.find((t) => MediaRecorder.isTypeSupported(t));
+}
+
+/**
+ * Browser/WebView speech-to-text helper:
+ * - Uses Web Speech API with live interim results when available.
+ * - Falls back to MediaRecorder -> POST /api/food/transcribe (Gemini audio)
+ *   on browsers/WebViews where Web Speech API is unavailable.
+ */
 export function useSpeechDictation(onTranscript: (text: string) => void) {
   const ctor: SpeechRecognitionCtor | undefined =
     typeof window !== "undefined"
@@ -185,54 +237,155 @@ export function useSpeechDictation(onTranscript: (text: string) => void) {
         (window as unknown as Record<string, SpeechRecognitionCtor>).webkitSpeechRecognition)
       : undefined;
 
+  const canRecord =
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.mediaDevices?.getUserMedia) &&
+    typeof MediaRecorder !== "undefined";
+
+  const mode: "speech" | "recorder" | "none" = ctor ? "speech" : canRecord ? "recorder" : "none";
+
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [interimText, setInterimText] = useState("");
   const [error, setError] = useState<string | null>(null);
+
+  const onTranscriptRef = useRef(onTranscript);
+  onTranscriptRef.current = onTranscript;
+
   const recRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<BlobPart[]>([]);
+
+  const stopStream = useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+  }, []);
 
   const stop = useCallback(() => {
-    recRef.current?.stop();
-    recRef.current = null;
+    if (recRef.current) {
+      recRef.current.stop();
+      recRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+    }
     setListening(false);
+    setInterimText("");
   }, []);
 
   const toggle = useCallback(() => {
-    if (!ctor) return;
+    if (mode === "none" || transcribing) return;
     if (listening) {
       stop();
       return;
     }
     setError(null);
-    try {
-      const rec = new ctor();
-      rec.lang = navigator.language || "en-US";
-      rec.continuous = false;
-      rec.interimResults = false;
-      rec.onresult = (ev) => {
-        const chunks: string[] = [];
-        for (let i = 0; i < ev.results.length; i++) {
-          const t = ev.results[i]?.[0]?.transcript?.trim();
-          if (t) chunks.push(t);
-        }
-        if (chunks.length) onTranscript(chunks.join(" "));
-      };
-      rec.onerror = (ev) => {
-        setError(ev.error === "not-allowed" ? "Microphone permission denied" : `Voice error: ${ev.error}`);
+    setInterimText("");
+
+    if (mode === "speech" && ctor) {
+      try {
+        const rec = new ctor();
+        rec.lang = navigator.language || "en-US";
+        rec.continuous = false;
+        rec.interimResults = true;
+        rec.onresult = (ev) => {
+          const finals: string[] = [];
+          const interims: string[] = [];
+          const startIdx = ev.resultIndex ?? 0;
+          for (let i = startIdx; i < ev.results.length; i++) {
+            const item = ev.results[i];
+            const t = item?.[0]?.transcript?.trim();
+            if (!t) continue;
+            if (item?.isFinal) finals.push(t);
+            else interims.push(t);
+          }
+          setInterimText(interims.join(" "));
+          if (finals.length) {
+            onTranscriptRef.current(finals.join(" "));
+          }
+        };
+        rec.onerror = (ev) => {
+          setError(ev.error === "not-allowed" ? "Microphone permission denied" : `Voice error: ${ev.error}`);
+          setListening(false);
+          setInterimText("");
+        };
+        rec.onend = () => {
+          recRef.current = null;
+          setListening(false);
+          setInterimText("");
+        };
+        recRef.current = rec;
+        rec.start();
+        setListening(true);
+      } catch {
+        setError("Voice dictation unavailable here — you can use your keyboard mic.");
         setListening(false);
-      };
-      rec.onend = () => {
-        recRef.current = null;
-        setListening(false);
-      };
-      recRef.current = rec;
-      rec.start();
-      setListening(true);
-    } catch {
-      setError("Voice dictation unavailable here — you can use your keyboard mic.");
-      setListening(false);
+      }
+      return;
     }
-  }, [ctor, listening, onTranscript, stop]);
 
-  useEffect(() => () => recRef.current?.stop(), []);
+    // Fallback: MediaRecorder -> Gemini audio transcription
+    void (async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        streamRef.current = stream;
+        chunksRef.current = [];
+        const mimeType = pickRecorderMimeType();
+        const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+        mediaRecorderRef.current = recorder;
 
-  return { supported: Boolean(ctor), listening, error, toggle };
+        recorder.ondataavailable = (ev) => {
+          if (ev.data.size > 0) chunksRef.current.push(ev.data);
+        };
+        recorder.onerror = () => {
+          stopStream();
+          mediaRecorderRef.current = null;
+          setListening(false);
+          setError("Could not record audio.");
+        };
+        recorder.onstop = () => {
+          const recordedType = recorder.mimeType || mimeType || "audio/webm";
+          const blob = new Blob(chunksRef.current, { type: recordedType });
+          chunksRef.current = [];
+          mediaRecorderRef.current = null;
+          stopStream();
+          setListening(false);
+
+          if (blob.size === 0) return;
+          setTranscribing(true);
+          void transcribeAudioBlob(blob)
+            .then((text) => {
+              if (text) onTranscriptRef.current(text);
+              else setError("Didn't catch that — try speaking a bit closer to the mic.");
+            })
+            .catch((err) => {
+              setError(err instanceof Error ? err.message : "Audio transcription failed");
+            })
+            .finally(() => setTranscribing(false));
+        };
+
+        recorder.start();
+        setListening(true);
+      } catch (err) {
+        stopStream();
+        const denied = err instanceof DOMException && err.name === "NotAllowedError";
+        setError(denied ? "Microphone permission denied" : "Voice recording unavailable here.");
+        setListening(false);
+      }
+    })();
+  }, [ctor, listening, mode, stop, stopStream, transcribing]);
+
+  useEffect(
+    () => () => {
+      recRef.current?.stop();
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        mediaRecorderRef.current.stop();
+      }
+      stopStream();
+    },
+    [stopStream],
+  );
+
+  return { supported: mode !== "none", mode, listening, transcribing, interimText, error, toggle };
 }

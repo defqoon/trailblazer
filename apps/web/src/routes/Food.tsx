@@ -2,9 +2,11 @@ import {
   MEAL_TYPES,
   type FoodClarificationTurn,
   type FoodEstimateResponseDto,
+  type FoodPresetDto,
   type MealType,
 } from "@trailblazer/shared";
 import { useEffect, useRef, useState } from "react";
+import { FoodPresetsPicker } from "../components/FoodPresetsPicker";
 import { NutritionSettingsPanel } from "../components/NutritionSettingsPanel";
 import { Badge, Button, Card, inputClass, NumberInput } from "../components/ui";
 import { WeightProgressCard } from "../components/WeightProgressCard";
@@ -14,6 +16,7 @@ import {
   shiftIsoDate,
   useDeleteFoodEntry,
   useEstimateFood,
+  useFoodPresets,
   useNutritionDay,
   useSaveFoodEntry,
   useSpeechDictation,
@@ -62,6 +65,8 @@ function MacroBar({
   );
 }
 
+const PORTION_SCALES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+
 export function FoodPage() {
   const today = localIsoDate();
   const [date, setDate] = useState(today);
@@ -73,6 +78,9 @@ export function FoodPage() {
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [draftEstimate, setDraftEstimate] = useState<FoodEstimateResponseDto | null>(null);
+  const [selectedPreset, setSelectedPreset] = useState<FoodPresetDto | null>(null);
+  const [portionScale, setPortionScale] = useState<number>(1);
+  const [presetSearch, setPresetSearch] = useState("");
   const [clarifications, setClarifications] = useState<FoodClarificationTurn[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [editedKcal, setEditedKcal] = useState<number | null>(null);
@@ -80,9 +88,11 @@ export function FoodPage() {
   const [editedCarbs, setEditedCarbs] = useState<number | null>(null);
   const [editedFat, setEditedFat] = useState<number | null>(null);
   const [userCorrected, setUserCorrected] = useState(false);
-  const photoInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
 
   const dayQuery = useNutritionDay(date);
+  const presetsQuery = useFoodPresets(meal, presetSearch);
   const estimateMut = useEstimateFood();
   const saveEntry = useSaveFoodEntry();
   const deleteEntry = useDeleteFoodEntry();
@@ -129,6 +139,8 @@ export function FoodPage() {
 
   const handleEstimate = async () => {
     if (!description.trim() && !photoFile) return;
+    setSelectedPreset(null);
+    setPortionScale(1);
     setClarifications([]);
     const res = await estimateMut.mutateAsync({
       description,
@@ -136,6 +148,75 @@ export function FoodPage() {
       photo: photoFile,
     });
     applyEstimateResult(res);
+  };
+
+  const handleQuickLogPreset = async (preset: FoodPresetDto) => {
+    const eatenAt = date === today ? new Date().toISOString() : `${date}T12:00:00.000Z`;
+    await saveEntry.mutateAsync({
+      eatenAt,
+      meal,
+      description: preset.description,
+      photoKey: preset.photoKey,
+      items: preset.items,
+      kcal: preset.kcal,
+      kcalMin: preset.kcalMin,
+      kcalMax: preset.kcalMax,
+      proteinG: preset.proteinG,
+      carbsG: preset.carbsG,
+      fatG: preset.fatG,
+      confidence: "high",
+      userCorrected: false,
+    });
+  };
+
+  const applyPresetWithScale = (preset: FoodPresetDto, scale: number) => {
+    const round1 = (n: number) => Math.round(n * scale * 10) / 10;
+    const totalKcal = Math.round(preset.kcal * scale);
+    const kcalMin = preset.kcalMin != null ? Math.round(preset.kcalMin * scale) : totalKcal;
+    const kcalMax = preset.kcalMax != null ? Math.round(preset.kcalMax * scale) : totalKcal;
+    const scaledItems = preset.items.map((item) => ({
+      ...item,
+      grams: Math.round(item.grams * scale),
+      kcal: Math.round(item.kcal * scale),
+      kcalMin: item.kcalMin != null ? Math.round(item.kcalMin * scale) : undefined,
+      kcalMax: item.kcalMax != null ? Math.round(item.kcalMax * scale) : undefined,
+      proteinG: round1(item.proteinG),
+      carbsG: round1(item.carbsG),
+      fatG: round1(item.fatG),
+    }));
+    const synthetic: FoodEstimateResponseDto = {
+      photoKey: preset.photoKey,
+      provider: "gemini",
+      model: "preset",
+      estimate: {
+        items: scaledItems,
+        totalKcal,
+        kcalMin,
+        kcalMax,
+        kcalDelta: Math.max(0, kcalMax - kcalMin),
+        proteinG: round1(preset.proteinG),
+        carbsG: round1(preset.carbsG),
+        fatG: round1(preset.fatG),
+        confidence: "high",
+        needsClarification: false,
+        followUpQuestions: [],
+        notes:
+          scale === 1
+            ? "Loaded from your past meal history."
+            : `Scaled to ${scale}× your usual portion.`,
+      },
+    };
+    setSelectedPreset(preset);
+    setPortionScale(scale);
+    applyEstimateResult(synthetic);
+    setUserCorrected(scale !== 1);
+  };
+
+  const handleSelectPresetToEdit = (preset: FoodPresetDto) => {
+    setDescription(preset.description);
+    handlePhotoChange(null);
+    setClarifications([]);
+    applyPresetWithScale(preset, 1);
   };
 
   const handleRefine = async () => {
@@ -160,6 +241,8 @@ export function FoodPage() {
     setDescription("");
     handlePhotoChange(null);
     setDraftEstimate(null);
+    setSelectedPreset(null);
+    setPortionScale(1);
     setClarifications([]);
     setAnswers({});
     setEditedKcal(null);
@@ -371,6 +454,17 @@ export function FoodPage() {
               ))}
             </div>
 
+            <FoodPresetsPicker
+              presets={presetsQuery.data?.presets ?? []}
+              isLoading={presetsQuery.isPending}
+              isSaving={saveEntry.isPending}
+              activeMeal={meal}
+              search={presetSearch}
+              onSearchChange={setPresetSearch}
+              onQuickLog={handleQuickLogPreset}
+              onSelectToEdit={handleSelectPresetToEdit}
+            />
+
             <textarea
               rows={3}
               className={`${inputClass} py-2.5 text-sm`}
@@ -378,6 +472,12 @@ export function FoodPage() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
             />
+
+            {dictation.interimText && (
+              <p className="rounded-lg bg-pine/10 px-2.5 py-1.5 text-xs italic text-pine dark:bg-emerald-400/10 dark:text-emerald-200">
+                Listening: "{dictation.interimText}"
+              </p>
+            )}
 
             {photoPreview && (
               <div className="relative inline-block">
@@ -400,23 +500,46 @@ export function FoodPage() {
                 <Button
                   variant={dictation.listening ? "danger" : "secondary"}
                   className="min-h-10 px-3 text-xs"
+                  disabled={dictation.transcribing}
                   onClick={dictation.toggle}
                 >
-                  {dictation.listening ? "⏹ Stop dictating" : "🎙️ Dictate"}
+                  {dictation.transcribing
+                    ? "Transcribing…"
+                    : dictation.listening
+                      ? "⏹ Stop"
+                      : "🎙️ Dictate"}
                 </Button>
               )}
               <Button
                 variant="secondary"
                 className="min-h-10 px-3 text-xs"
-                onClick={() => photoInputRef.current?.click()}
+                onClick={() => cameraInputRef.current?.click()}
               >
-                📷 {photoFile ? "Change photo" : "Add photo"}
+                📷 Camera
+              </Button>
+              <Button
+                variant="secondary"
+                className="min-h-10 px-3 text-xs"
+                onClick={() => galleryInputRef.current?.click()}
+              >
+                🖼️ Gallery
               </Button>
               <input
-                ref={photoInputRef}
+                ref={cameraInputRef}
                 type="file"
                 accept="image/*"
                 capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] ?? null;
+                  if (f) handlePhotoChange(f);
+                  e.target.value = "";
+                }}
+              />
+              <input
+                ref={galleryInputRef}
+                type="file"
+                accept="image/*"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0] ?? null;
@@ -528,6 +651,27 @@ export function FoodPage() {
                         {estimateMut.isPending ? "Refining…" : "Refine estimate"}
                       </Button>
                     </div>
+                  </div>
+                )}
+
+                {/* Quick portion scale when loaded from a past meal preset */}
+                {selectedPreset && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-rock">Portion:</span>
+                    {PORTION_SCALES.map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => applyPresetWithScale(selectedPreset, s)}
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-medium transition ${
+                          portionScale === s
+                            ? "bg-pine text-white dark:bg-emerald-300 dark:text-neutral-950"
+                            : "bg-black/5 text-rock hover:bg-black/10 dark:bg-white/10"
+                        }`}
+                      >
+                        {s}×
+                      </button>
+                    ))}
                   </div>
                 )}
 

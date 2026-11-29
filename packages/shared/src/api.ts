@@ -78,6 +78,34 @@ export interface FoodEstimateResponseDto {
   estimate: FoodEstimate;
 }
 
+export interface FoodPresetDto {
+  /** Stable key derived from normalized meal description. */
+  key: string;
+  description: string;
+  meal: MealType | null;
+  photoKey: string | null;
+  items: FoodItem[];
+  kcal: number;
+  kcalMin: number | null;
+  kcalMax: number | null;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  /** Number of times this meal was logged in the lookback window. */
+  count: number;
+  lastEatenAt: string;
+}
+
+export interface FoodPresetsResponseDto {
+  presets: FoodPresetDto[];
+}
+
+export interface FoodTranscribeResponseDto {
+  transcript: string;
+  provider: "gemini";
+  model: string;
+}
+
 export interface NutritionDayWorkoutDto {
   id: number;
   source: string;

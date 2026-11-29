@@ -234,3 +234,69 @@ export async function estimateFoodWithAi(
   if (!env.GEMINI_API_KEY) throw new AiNotConfiguredError();
   return callGemini(env.GEMINI_API_KEY, env.GEMINI_MODEL || "gemini-2.5-flash", input, fetchFn);
 }
+
+export interface TranscribeFoodAudioInput {
+  audioBase64: string;
+  mimeType: string;
+}
+
+export interface TranscribeFoodAudioResult {
+  provider: "gemini";
+  model: string;
+  transcript: string;
+}
+
+/**
+ * Transcribe spoken meal dictation via Gemini's native audio support.
+ * Used as a fallback when Web Speech API is unavailable (e.g. Android WebView).
+ */
+export async function transcribeFoodAudioWithAi(
+  env: Pick<Env, "GEMINI_API_KEY" | "GEMINI_MODEL">,
+  input: TranscribeFoodAudioInput,
+  fetchFn: typeof fetch = fetch,
+): Promise<TranscribeFoodAudioResult> {
+  if (!env.GEMINI_API_KEY) throw new AiNotConfiguredError();
+  const model = env.GEMINI_MODEL || "gemini-2.5-flash";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+
+  const res = await fetchFn(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              text: "Transcribe the spoken meal description verbatim in the speaker's language, keeping exact food names, quantities, and units. Output only the plain transcription text with no preamble, quotes, or commentary.",
+            },
+            {
+              inline_data: {
+                mime_type: input.mimeType,
+                data: input.audioBase64,
+              },
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0,
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`Gemini audio error (${res.status}): ${errText.slice(0, 300)}`);
+  }
+
+  const data = (await res.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const transcript = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? "";
+  return {
+    provider: "gemini",
+    model,
+    transcript,
+  };
+}
