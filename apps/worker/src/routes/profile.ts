@@ -1,36 +1,26 @@
 import {
   athleteProfileSchema,
   basicProfileUpdateSchema,
+  bodyspecImportSchema,
   dexaScanValuesSchema,
   type AthleteProfile,
   type DexaScanDto,
   type DexaScanValues,
+  type LatestScaleDto,
   type ProfileDto,
 } from "@trailblazer/shared";
 import { desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { athleteProfile, bodyMeasurements, dexaScans } from "../db/schema";
 import type { AppEnv } from "../env";
+import { extractBodySpecCacheId, fetchBodySpecReport } from "../lib/bodyspec";
 import { getDb } from "../lib/db";
-import { extractDexaWithGemini } from "../lib/dexaAi";
-import { AiNotConfiguredError } from "../lib/foodAi";
 import { parseBody } from "../lib/validate";
 
 export const profileRoutes = new Hono<AppEnv>();
 
 const ALLOWED_AVATAR_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
-const ALLOWED_DEXA_TYPES = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
-const MAX_DEXA_BYTES = 10 * 1024 * 1024;
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
 
 function defaultAthleteProfile(overrides: {
   age?: number;
@@ -64,11 +54,17 @@ function defaultAthleteProfile(overrides: {
 }
 
 function toDexaDto(row: typeof dexaScans.$inferSelect): DexaScanDto {
+  const weightKg =
+    row.fatMassKg != null && row.leanMassKg != null
+      ? Math.round((row.fatMassKg + row.leanMassKg + (row.boneMassKg ?? 0)) * 10) / 10
+      : null;
   return {
     id: row.id,
     scanDate: row.scanDate,
     status: row.status,
     r2Key: row.r2Key,
+    sourceUrl: row.sourceUrl ?? null,
+    weightKg,
     totalFatPct: row.totalFatPct ?? null,
     fatMassKg: row.fatMassKg ?? null,
     leanMassKg: row.leanMassKg ?? null,
@@ -85,18 +81,30 @@ async function buildProfileDto(d1: D1Database): Promise<ProfileDto> {
   const [profileRow, latestWeight, scans] = await Promise.all([
     db.select().from(athleteProfile).where(eq(athleteProfile.id, 1)).get(),
     db.select().from(bodyMeasurements).orderBy(desc(bodyMeasurements.measuredAt)).limit(1).get(),
-    db.select().from(dexaScans).orderBy(desc(dexaScans.scanDate), desc(dexaScans.id)).limit(10),
+    db.select().from(dexaScans).orderBy(desc(dexaScans.scanDate), desc(dexaScans.id)).limit(20),
   ]);
 
   const parsed = profileRow ? athleteProfileSchema.safeParse(profileRow.data) : null;
   const profile = parsed?.success ? parsed.data : null;
   const completed = Boolean(profile?.profileUpdatedAt);
 
+  const latestScale: LatestScaleDto | null = latestWeight
+    ? {
+        measuredAt: latestWeight.measuredAt,
+        weightKg: latestWeight.weightKg,
+        fatPct: latestWeight.fatPct ?? null,
+        muscleKg: latestWeight.muscleKg ?? null,
+        bmrKcal: latestWeight.bmrKcal ?? null,
+        source: latestWeight.source,
+      }
+    : null;
+
   return {
     profile,
     completed,
-    latestScaleWeightKg: latestWeight?.weightKg ?? null,
-    latestScaleFatPct: latestWeight?.fatPct ?? null,
+    latestScaleWeightKg: latestScale?.weightKg ?? null,
+    latestScaleFatPct: latestScale?.fatPct ?? null,
+    latestScale,
     dexaScans: scans.map(toDexaDto),
   };
 }
@@ -241,87 +249,95 @@ async function syncProfileFromDexa(d1: D1Database, values: DexaScanValues) {
     });
 }
 
-/** Upload a DEXA PDF or photo, store in R2, extract metrics with Gemini, and auto-update About You. */
-profileRoutes.post("/dexa/upload", async (c) => {
-  const ct = c.req.header("content-type") ?? "";
-  if (!ct.includes("multipart/form-data")) {
-    return c.json({ error: "Expected multipart/form-data with a 'file' field." }, 400);
-  }
-  const form = await c.req.formData();
-  const fileEntry = form.get("file");
-  if (!fileEntry || typeof fileEntry === "string") {
-    return c.json({ error: "Missing 'file' upload." }, 400);
-  }
-  const file = fileEntry as File;
-  if (!ALLOWED_DEXA_TYPES.has(file.type)) {
-    return c.json({ error: "Unsupported file type. Upload a PDF, JPEG, PNG, or WebP." }, 400);
-  }
-  if (file.size > MAX_DEXA_BYTES) {
-    return c.json({ error: "File too large (max 10 MB)." }, 400);
+/**
+ * Import one or more DEXA scans from a BodySpec shared report link.
+ * Deduplicates by scan_date (updating existing row if re-imported) and auto-updates About You.
+ */
+profileRoutes.post("/dexa/import-link", async (c) => {
+  const body = await parseBody(c, bodyspecImportSchema);
+  if (!body.ok) return body.res;
+
+  const cacheId = extractBodySpecCacheId(body.data.url);
+  if (!cacheId) {
+    return c.json(
+      { error: "Not a valid BodySpec shared DEXA link (expected https://www.bodyspec.com/shared-dexa/<id>)." },
+      400,
+    );
   }
 
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const ext =
-    file.type === "application/pdf"
-      ? "pdf"
-      : file.type === "image/png"
-        ? "png"
-        : file.type === "image/webp"
-          ? "webp"
-          : "jpg";
-  const today = new Date().toISOString().slice(0, 10);
-  const r2Key = `dexa/${today}/${crypto.randomUUID()}.${ext}`;
-  await c.env.UPLOADS.put(r2Key, bytes, { httpMetadata: { contentType: file.type } });
-
+  let scans;
   try {
-    const { values, raw } = await extractDexaWithGemini(c.env, bytesToBase64(bytes), file.type);
-    const [created] = await getDb(c.env.DB)
-      .insert(dexaScans)
-      .values({
-        scanDate: values.scanDate,
-        status: "review",
-        r2Key,
-        totalFatPct: values.totalFatPct ?? null,
-        fatMassKg: values.fatMassKg ?? null,
-        leanMassKg: values.leanMassKg ?? null,
-        boneMassKg: values.boneMassKg ?? null,
-        visceralFatG: values.visceralFatG ?? null,
-        boneDensityTScore: values.boneDensityTScore ?? null,
-        bmrKcal: values.bmrKcal ?? null,
-        extracted: raw,
-      })
-      .returning();
-    if (!created) return c.json({ error: "Failed to save DEXA scan" }, 500);
-    await syncProfileFromDexa(c.env.DB, values);
-    return c.json({ scan: toDexaDto(created) }, 201);
+    scans = await fetchBodySpecReport(cacheId);
   } catch (err) {
-    if (err instanceof AiNotConfiguredError) {
-      return c.json({ error: err.message }, 503);
-    }
-    return c.json({ error: err instanceof Error ? err.message : "DEXA extraction failed" }, 502);
+    return c.json({ error: err instanceof Error ? err.message : "Could not fetch BodySpec report." }, 502);
   }
+
+  const db = getDb(c.env.DB);
+  const saved: DexaScanDto[] = [];
+
+  for (const s of scans) {
+    const existing = await db.select().from(dexaScans).where(eq(dexaScans.scanDate, s.scanDate)).get();
+    if (existing) {
+      const [updated] = await db
+        .update(dexaScans)
+        .set({
+          status: "confirmed",
+          sourceUrl: s.sourceUrl,
+          totalFatPct: s.totalFatPct,
+          fatMassKg: s.fatMassKg,
+          leanMassKg: s.leanMassKg,
+          boneMassKg: s.boneMassKg,
+          visceralFatG: s.visceralFatG,
+          boneDensityTScore: s.boneDensityTScore,
+          bmrKcal: s.bmrKcal,
+          regions: s.regions,
+          extracted: s.extracted,
+        })
+        .where(eq(dexaScans.id, existing.id))
+        .returning();
+      if (updated) saved.push(toDexaDto(updated));
+    } else {
+      const [created] = await db
+        .insert(dexaScans)
+        .values({
+          scanDate: s.scanDate,
+          status: "confirmed",
+          r2Key: `bodyspec:${cacheId}`,
+          sourceUrl: s.sourceUrl,
+          totalFatPct: s.totalFatPct,
+          fatMassKg: s.fatMassKg,
+          leanMassKg: s.leanMassKg,
+          boneMassKg: s.boneMassKg,
+          visceralFatG: s.visceralFatG,
+          boneDensityTScore: s.boneDensityTScore,
+          bmrKcal: s.bmrKcal,
+          regions: s.regions,
+          extracted: s.extracted,
+        })
+        .returning();
+      if (created) saved.push(toDexaDto(created));
+    }
+  }
+
+  // Sync the most recent scan into About You
+  const newest = scans[0];
+  if (newest) {
+    await syncProfileFromDexa(c.env.DB, {
+      scanDate: newest.scanDate,
+      totalFatPct: newest.totalFatPct,
+      fatMassKg: newest.fatMassKg,
+      leanMassKg: newest.leanMassKg,
+      boneMassKg: newest.boneMassKg,
+      visceralFatG: newest.visceralFatG,
+      boneDensityTScore: newest.boneDensityTScore,
+      bmrKcal: newest.bmrKcal,
+    });
+  }
+
+  return c.json({ imported: saved.length, scans: saved, profile: await buildProfileDto(c.env.DB) }, 201);
 });
 
-/** Stream an uploaded DEXA PDF or photo inline so it can be opened inside the app. */
-profileRoutes.get("/dexa/:id/file", async (c) => {
-  const id = Number(c.req.param("id"));
-  if (!Number.isInteger(id) || id <= 0) return c.json({ error: "Invalid scan id" }, 400);
-  const row = await getDb(c.env.DB).select().from(dexaScans).where(eq(dexaScans.id, id)).get();
-  if (!row || !row.r2Key.startsWith("dexa/")) return c.json({ error: "File not found" }, 404);
-  const obj = await c.env.UPLOADS.get(row.r2Key);
-  if (!obj) return c.json({ error: "File not found" }, 404);
-  const contentType = obj.httpMetadata?.contentType ?? (row.r2Key.endsWith(".pdf") ? "application/pdf" : "image/jpeg");
-  const filename = `dexa-${row.scanDate}.${row.r2Key.split(".").pop() ?? "pdf"}`;
-  return new Response(obj.body, {
-    headers: {
-      "content-type": contentType,
-      "content-disposition": `inline; filename="${filename}"`,
-      "cache-control": "private, max-age=86400",
-    },
-  });
-});
-
-/** Save a confirmed DEXA scan manually (no file upload required). */
+/** Save a confirmed DEXA scan manually (optional fallback). */
 profileRoutes.post("/dexa/manual", async (c) => {
   const body = await parseBody(c, dexaScanValuesSchema);
   if (!body.ok) return body.res;
@@ -346,7 +362,7 @@ profileRoutes.post("/dexa/manual", async (c) => {
   return c.json({ scan: toDexaDto(created) }, 201);
 });
 
-/** Confirm or edit a DEXA scan after reviewing extracted values. */
+/** Edit a DEXA scan. */
 profileRoutes.patch("/dexa/:id", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id) || id <= 0) return c.json({ error: "Invalid scan id" }, 400);
@@ -374,7 +390,7 @@ profileRoutes.patch("/dexa/:id", async (c) => {
     })
     .where(eq(dexaScans.id, id))
     .returning();
-  if (!updated) return c.json({ error: "Failed to confirm DEXA scan" }, 500);
+  if (!updated) return c.json({ error: "Failed to update DEXA scan" }, 500);
   await syncProfileFromDexa(c.env.DB, v);
   return c.json({ scan: toDexaDto(updated) });
 });

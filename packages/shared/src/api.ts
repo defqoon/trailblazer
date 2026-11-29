@@ -135,6 +135,8 @@ export interface DexaScanDto {
   scanDate: string;
   status: "processing" | "review" | "confirmed" | "failed";
   r2Key: string;
+  sourceUrl: string | null;
+  weightKg: number | null;
   totalFatPct: number | null;
   fatMassKg: number | null;
   leanMassKg: number | null;
@@ -145,10 +147,20 @@ export interface DexaScanDto {
   createdAt: string;
 }
 
+export interface LatestScaleDto {
+  measuredAt: string;
+  weightKg: number;
+  fatPct: number | null;
+  muscleKg: number | null;
+  bmrKcal: number | null;
+  source: string;
+}
+
 export interface ProfileDto {
   profile: AthleteProfile | null;
   completed: boolean;
   latestScaleWeightKg: number | null;
   latestScaleFatPct: number | null;
+  latestScale: LatestScaleDto | null;
   dexaScans: DexaScanDto[];
 }

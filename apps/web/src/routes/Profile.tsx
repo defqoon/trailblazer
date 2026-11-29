@@ -1,24 +1,29 @@
-import type { AthleteProfile, DexaScanDto, DexaScanValues } from "@trailblazer/shared";
+import type { AthleteProfile, DexaScanValues } from "@trailblazer/shared";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { NutritionSettingsPanel } from "../components/NutritionSettingsPanel";
 import { Badge, Button, Card, Field, inputClass, NumberInput } from "../components/ui";
-import { localIsoDate, useNutritionDay } from "../lib/nutrition";
+import { localIsoDate } from "../lib/nutrition";
 import {
   PROFILE_SKIP_KEY,
-  useConfirmDexa,
   useCreateManualDexa,
   useDeleteDexa,
+  useImportBodySpecLink,
   useProfile,
   useSaveProfile,
   useUploadAvatar,
-  useUploadDexa,
 } from "../lib/profile";
 
 const SEX_LABELS: Record<AthleteProfile["sex"], string> = {
   male: "Male",
   female: "Female",
   unspecified: "Prefer not to say",
+};
+
+const SOURCE_LABELS: Record<string, string> = {
+  health_connect: "Health Connect",
+  renpho_csv: "Renpho CSV",
+  renpho: "Renpho",
+  manual: "Manual",
 };
 
 function MetricTile({ label, value }: { label: string; value: string }) {
@@ -30,41 +35,30 @@ function MetricTile({ label, value }: { label: string; value: string }) {
   );
 }
 
-function DexaEditor({
-  initial,
-  title,
-  submitLabel,
+function DexaManualEditor({
   pending,
   error,
   onSubmit,
   onCancel,
 }: {
-  initial: DexaScanValues;
-  title: string;
-  submitLabel: string;
   pending: boolean;
   error?: string | null;
   onSubmit: (v: DexaScanValues) => void;
-  onCancel?: () => void;
+  onCancel: () => void;
 }) {
-  const [v, setV] = useState<DexaScanValues>(initial);
-
-  useEffect(() => {
-    setV(initial);
-  }, [initial]);
-
+  const [v, setV] = useState<DexaScanValues>({ scanDate: localIsoDate() });
   const set = <K extends keyof DexaScanValues>(k: K, val: DexaScanValues[K]) =>
     setV((prev) => ({ ...prev, [k]: val }));
 
   return (
     <div className="space-y-3 rounded-xl border border-pine/20 bg-pine/[0.03] p-3 dark:border-emerald-400/20 dark:bg-emerald-400/[0.04]">
       <div className="flex items-center justify-between">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-pine dark:text-emerald-200">{title}</h3>
-        {onCancel && (
-          <Button variant="ghost" className="min-h-8 px-2 text-xs" onClick={onCancel}>
-            Cancel
-          </Button>
-        )}
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-pine dark:text-emerald-200">
+          Enter DEXA scan manually
+        </h3>
+        <Button variant="ghost" className="min-h-8 px-2 text-xs" onClick={onCancel}>
+          Cancel
+        </Button>
       </div>
 
       <div className="grid gap-2.5 sm:grid-cols-2">
@@ -77,7 +71,7 @@ function DexaEditor({
             onChange={(e) => set("scanDate", e.target.value)}
           />
         </Field>
-        <Field label="RMR / BMR (optional)" hint="Directly from your DEXA report, if printed.">
+        <Field label="RMR / BMR">
           <NumberInput value={v.bmrKcal ?? null} onChange={(x) => set("bmrKcal", x)} suffix="kcal" allowEmpty integer />
         </Field>
         <Field label="Lean mass">
@@ -101,75 +95,14 @@ function DexaEditor({
             integer
           />
         </Field>
-        <Field label="BMD T-score (optional)">
-          <NumberInput
-            value={v.boneDensityTScore ?? null}
-            onChange={(x) => set("boneDensityTScore", x)}
-            allowEmpty
-          />
-        </Field>
       </div>
 
       {error && <p className="text-xs text-ember">{error}</p>}
 
       <div className="flex justify-end">
         <Button disabled={pending || !v.scanDate} onClick={() => onSubmit(v)}>
-          {pending ? "Saving…" : submitLabel}
+          {pending ? "Saving…" : "Save DEXA scan"}
         </Button>
-      </div>
-    </div>
-  );
-}
-
-function DexaViewerModal({ scan, onClose }: { scan: DexaScanDto; onClose: () => void }) {
-  const fileUrl = `/api/dexa/${scan.id}/file`;
-  const isPdf = scan.r2Key.toLowerCase().endsWith(".pdf");
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col bg-black/80 p-3 backdrop-blur-sm sm:p-6"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`DEXA report from ${scan.scanDate}`}
-    >
-      <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-2 pb-3 text-white">
-        <div>
-          <h2 className="text-sm font-semibold">DEXA Report · {scan.scanDate}</h2>
-          <p className="text-xs text-white/70">
-            {[
-              scan.totalFatPct != null ? `Fat ${scan.totalFatPct}%` : null,
-              scan.leanMassKg != null ? `Lean ${scan.leanMassKg} kg` : null,
-              scan.bmrKcal != null ? `RMR ${Math.round(scan.bmrKcal)} kcal` : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <a
-            href={fileUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
-          >
-            Open file
-          </a>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
-          >
-            Close
-          </button>
-        </div>
-      </div>
-
-      <div className="mx-auto flex w-full max-w-3xl flex-1 items-center justify-center overflow-auto rounded-2xl bg-neutral-950 p-2">
-        {isPdf ? (
-          <iframe src={fileUrl} title={`DEXA report ${scan.scanDate}`} className="h-full min-h-[70vh] w-full rounded-xl bg-white" />
-        ) : (
-          <img src={fileUrl} alt={`DEXA report ${scan.scanDate}`} className="max-h-[80vh] max-w-full rounded-xl object-contain" />
-        )}
       </div>
     </div>
   );
@@ -179,11 +112,9 @@ export function ProfilePage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const profileQuery = useProfile();
-  const nutritionQuery = useNutritionDay(localIsoDate());
   const saveProfile = useSaveProfile();
   const uploadAvatar = useUploadAvatar();
-  const uploadDexa = useUploadDexa();
-  const confirmDexa = useConfirmDexa();
+  const importLink = useImportBodySpecLink();
   const createManualDexa = useCreateManualDexa();
   const deleteDexa = useDeleteDexa();
 
@@ -197,13 +128,12 @@ export function ProfilePage() {
   const [heightCm, setHeightCm] = useState<number | null>(null);
   const [bodyFatPct, setBodyFatPct] = useState<number | null>(null);
   const [savedToast, setSavedToast] = useState(false);
-  const [reviewScan, setReviewScan] = useState<DexaScanDto | null>(null);
-  const [viewingScan, setViewingScan] = useState<DexaScanDto | null>(null);
+
+  const [bodyspecUrl, setBodyspecUrl] = useState("");
+  const [importSuccess, setImportSuccess] = useState<string | null>(null);
   const [showManualDexa, setShowManualDexa] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
-  const dexaInputRef = useRef<HTMLInputElement>(null);
 
-  // Sync local form state whenever server profile changes (including after DEXA auto-sync)
   useEffect(() => {
     if (!data || editing) return;
     if (data.profile) {
@@ -256,19 +186,23 @@ export function ProfilePage() {
     navigate("/", { replace: true });
   };
 
-  const handleDexaFile = async (file: File) => {
-    setShowManualDexa(false);
-    const { scan } = await uploadDexa.mutateAsync(file);
-    setReviewScan(scan);
+  const handleImportBodySpec = async () => {
+    if (!bodyspecUrl.trim()) return;
+    setImportSuccess(null);
+    const res = await importLink.mutateAsync(bodyspecUrl.trim());
+    setBodyspecUrl("");
+    setImportSuccess(
+      `Imported ${res.imported} DEXA scan${res.imported === 1 ? "" : "s"} and updated your RMR, weight, and body fat %.`,
+    );
   };
 
   const avatarKey = data?.profile?.avatarKey ?? null;
   const p = data?.profile;
+  const latestDexa = data?.dexaScans[0] ?? null;
+  const latestScale = data?.latestScale ?? null;
 
   return (
     <section className="space-y-4 pt-2 pb-6">
-      {viewingScan && <DexaViewerModal scan={viewingScan} onClose={() => setViewingScan(null)} />}
-
       <div className="flex items-center justify-between gap-2">
         <div>
           <h1 className="text-2xl font-semibold">{isOnboarding ? "Set up your profile" : "Profile"}</h1>
@@ -347,6 +281,10 @@ export function ProfilePage() {
                 <MetricTile label="Weight" value={`${p.weightKg} kg`} />
                 <MetricTile label="Height" value={p.heightCm != null ? `${p.heightCm} cm` : "—"} />
                 <MetricTile label="Body fat" value={p.bodyFatPct != null ? `${p.bodyFatPct}%` : "—"} />
+                <MetricTile
+                  label="RMR (Cunningham)"
+                  value={latestDexa?.bmrKcal != null ? `${Math.round(latestDexa.bmrKcal)} kcal` : "—"}
+                />
               </div>
             ) : (
               <>
@@ -372,7 +310,7 @@ export function ProfilePage() {
                     hint={
                       data.latestScaleWeightKg && data.latestScaleWeightKg !== weightKg
                         ? `Latest scale reading: ${data.latestScaleWeightKg} kg`
-                        : "Updates automatically when you upload a DEXA scan."
+                        : "Updates automatically when you import a BodySpec DEXA link."
                     }
                   >
                     <div className="flex items-center gap-2">
@@ -391,7 +329,7 @@ export function ProfilePage() {
                     </div>
                   </Field>
 
-                  <Field label="Height" hint="Improves baseline BMR when no DEXA scan is uploaded.">
+                  <Field label="Height" hint="Improves baseline BMR when no DEXA scan is imported.">
                     <NumberInput value={heightCm} onChange={setHeightCm} suffix="cm" allowEmpty integer />
                   </Field>
 
@@ -400,7 +338,7 @@ export function ProfilePage() {
                     hint={
                       data.latestScaleFatPct && data.latestScaleFatPct !== bodyFatPct
                         ? `Latest scale reading: ${data.latestScaleFatPct}%`
-                        : "Updates automatically when you upload a DEXA scan."
+                        : "Updates automatically when you import a BodySpec DEXA link."
                     }
                   >
                     <div className="flex items-center gap-2">
@@ -443,81 +381,139 @@ export function ProfilePage() {
             )}
           </Card>
 
-          {/* DEXA Scan Upload & History */}
+          {/* Latest Body Composition: DEXA vs Renpho Scale */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Card className="space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold">Latest DEXA scan</h2>
+                  <p className="text-xs text-rock">
+                    {latestDexa ? `Scanned ${latestDexa.scanDate}` : "No DEXA scan imported yet"}
+                  </p>
+                </div>
+                {latestDexa?.sourceUrl && (
+                  <a
+                    href={latestDexa.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-lg border border-black/15 px-2.5 py-1 text-xs font-medium hover:bg-black/5 dark:border-white/15 dark:hover:bg-white/5"
+                  >
+                    Open report ↗
+                  </a>
+                )}
+              </div>
+
+              {latestDexa ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <MetricTile label="Weight" value={latestDexa.weightKg != null ? `${latestDexa.weightKg} kg` : "—"} />
+                  <MetricTile
+                    label="Body fat"
+                    value={latestDexa.totalFatPct != null ? `${latestDexa.totalFatPct}%` : "—"}
+                  />
+                  <MetricTile
+                    label="Lean mass"
+                    value={latestDexa.leanMassKg != null ? `${latestDexa.leanMassKg} kg` : "—"}
+                  />
+                  <MetricTile
+                    label="RMR"
+                    value={latestDexa.bmrKcal != null ? `${Math.round(latestDexa.bmrKcal)} kcal` : "—"}
+                  />
+                  <MetricTile
+                    label="Fat mass"
+                    value={latestDexa.fatMassKg != null ? `${latestDexa.fatMassKg} kg` : "—"}
+                  />
+                  <MetricTile
+                    label="Visceral fat"
+                    value={latestDexa.visceralFatG != null ? `${Math.round(latestDexa.visceralFatG)} g` : "—"}
+                  />
+                </div>
+              ) : (
+                <p className="text-xs text-rock">
+                  Paste your BodySpec shared link below to import exact RMR, lean mass, fat %, and visceral fat.
+                </p>
+              )}
+            </Card>
+
+            <Card className="space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold">Latest Renpho scale</h2>
+                  <p className="text-xs text-rock">
+                    {latestScale
+                      ? `Measured ${latestScale.measuredAt.slice(0, 10)}`
+                      : "No scale weigh-ins synced yet"}
+                  </p>
+                </div>
+                {latestScale && <Badge>{SOURCE_LABELS[latestScale.source] ?? latestScale.source}</Badge>}
+              </div>
+
+              {latestScale ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <MetricTile label="Weight" value={`${latestScale.weightKg} kg`} />
+                  <MetricTile
+                    label="Body fat"
+                    value={latestScale.fatPct != null ? `${latestScale.fatPct}%` : "—"}
+                  />
+                  {latestScale.muscleKg != null && (
+                    <MetricTile label="Muscle mass" value={`${latestScale.muscleKg} kg`} />
+                  )}
+                  {latestScale.bmrKcal != null && (
+                    <MetricTile label="Scale BMR" value={`${Math.round(latestScale.bmrKcal)} kcal`} />
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-rock">
+                  Connect Renpho → Health Connect in Settings (or import a Renpho CSV on the Food tab) to keep weight
+                  up to date automatically.
+                </p>
+              )}
+            </Card>
+          </div>
+
+          {/* Import BodySpec Shared DEXA Link */}
           <Card className="space-y-3">
             <div>
-              <h2 className="text-sm font-semibold">DEXA scan</h2>
+              <h2 className="text-sm font-semibold">Import BodySpec DEXA link</h2>
               <p className="text-xs text-rock">
-                Upload a DEXA PDF or photo — Gemini extracts your lean mass, body fat %, and RMR/BMR and updates
-                "About you" automatically.
+                Paste a BodySpec shared DEXA link — updates your Cunningham RMR, weight, body fat %, and saves full scan
+                history for Trends.
               </p>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="secondary"
-                className="min-h-10 px-3 text-xs"
-                disabled={uploadDexa.isPending}
-                onClick={() => dexaInputRef.current?.click()}
-              >
-                {uploadDexa.isPending ? "Extracting DEXA…" : "📄 Upload DEXA PDF / photo"}
-              </Button>
-              <Button
-                variant="ghost"
-                className="min-h-10 px-3 text-xs"
-                onClick={() => {
-                  setReviewScan(null);
-                  setShowManualDexa((s) => !s);
-                }}
-              >
-                {showManualDexa ? "Cancel manual entry" : "Enter manually"}
-              </Button>
+            <div className="flex flex-col gap-2 sm:flex-row">
               <input
-                ref={dexaInputRef}
-                type="file"
-                accept="application/pdf,image/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleDexaFile(f);
-                  e.target.value = "";
-                }}
+                type="url"
+                className={`${inputClass} flex-1 text-sm`}
+                placeholder="https://www.bodyspec.com/shared-dexa/..."
+                value={bodyspecUrl}
+                onChange={(e) => setBodyspecUrl(e.target.value)}
               />
+              <Button
+                className="shrink-0"
+                disabled={importLink.isPending || !bodyspecUrl.trim()}
+                onClick={handleImportBodySpec}
+              >
+                {importLink.isPending ? "Importing…" : "Import scan"}
+              </Button>
             </div>
 
-            {uploadDexa.isError && <p className="text-xs text-ember">{uploadDexa.error.message}</p>}
+            {importSuccess && <p className="text-xs text-moss dark:text-emerald-300">{importSuccess}</p>}
+            {importLink.isError && <p className="text-xs text-ember">{importLink.error.message}</p>}
 
-            {reviewScan && (
-              <DexaEditor
-                title="Review extracted DEXA values"
-                submitLabel="Confirm scan"
-                pending={confirmDexa.isPending}
-                error={confirmDexa.isError ? confirmDexa.error.message : null}
-                initial={{
-                  scanDate: reviewScan.scanDate,
-                  totalFatPct: reviewScan.totalFatPct,
-                  fatMassKg: reviewScan.fatMassKg,
-                  leanMassKg: reviewScan.leanMassKg,
-                  boneMassKg: reviewScan.boneMassKg,
-                  visceralFatG: reviewScan.visceralFatG,
-                  boneDensityTScore: reviewScan.boneDensityTScore,
-                  bmrKcal: reviewScan.bmrKcal,
-                }}
-                onCancel={() => setReviewScan(null)}
-                onSubmit={async (values) => {
-                  await confirmDexa.mutateAsync({ id: reviewScan.id, values });
-                  setReviewScan(null);
-                }}
-              />
-            )}
+            <div>
+              <Button
+                variant="ghost"
+                className="min-h-8 px-2 text-xs"
+                onClick={() => setShowManualDexa((s) => !s)}
+              >
+                {showManualDexa ? "Hide manual entry" : "Or enter a DEXA scan manually"}
+              </Button>
+            </div>
 
             {showManualDexa && (
-              <DexaEditor
-                title="Enter DEXA scan manually"
-                submitLabel="Save DEXA scan"
+              <DexaManualEditor
                 pending={createManualDexa.isPending}
                 error={createManualDexa.isError ? createManualDexa.error.message : null}
-                initial={{ scanDate: localIsoDate() }}
                 onCancel={() => setShowManualDexa(false)}
                 onSubmit={async (values) => {
                   await createManualDexa.mutateAsync(values);
@@ -527,72 +523,56 @@ export function ProfilePage() {
             )}
 
             {data.dexaScans.length > 0 && (
-              <ul className="divide-y divide-black/10 border-t border-black/10 pt-2 dark:divide-white/10 dark:border-white/10">
-                {data.dexaScans.map((scan) => (
-                  <li key={scan.id} className="flex items-start justify-between gap-2 py-2">
-                    <div className="space-y-0.5 text-xs">
-                      <div className="flex items-center gap-2 font-medium">
-                        <span>{scan.scanDate}</span>
-                        <Badge tone={scan.status === "confirmed" ? "accent" : "warn"}>{scan.status}</Badge>
+              <div className="space-y-1.5 border-t border-black/10 pt-3 dark:border-white/10">
+                <div className="text-xs font-medium text-rock">
+                  Saved DEXA history ({data.dexaScans.length} scan{data.dexaScans.length === 1 ? "" : "s"})
+                </div>
+                <ul className="divide-y divide-black/10 dark:divide-white/10">
+                  {data.dexaScans.map((scan) => (
+                    <li key={scan.id} className="flex items-start justify-between gap-2 py-2">
+                      <div className="space-y-0.5 text-xs">
+                        <div className="flex items-center gap-2 font-medium">
+                          <span>{scan.scanDate}</span>
+                          {scan.sourceUrl && <Badge tone="accent">BodySpec</Badge>}
+                        </div>
+                        <p className="text-rock">
+                          {[
+                            scan.weightKg != null ? `${scan.weightKg} kg` : null,
+                            scan.totalFatPct != null ? `Fat ${scan.totalFatPct}%` : null,
+                            scan.leanMassKg != null ? `Lean ${scan.leanMassKg} kg` : null,
+                            scan.bmrKcal != null ? `RMR ${Math.round(scan.bmrKcal)} kcal` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ") || "No metrics recorded"}
+                        </p>
                       </div>
-                      <p className="text-rock">
-                        {[
-                          scan.leanMassKg != null ? `Lean ${scan.leanMassKg} kg` : null,
-                          scan.totalFatPct != null ? `Fat ${scan.totalFatPct}%` : null,
-                          scan.bmrKcal != null ? `RMR ${Math.round(scan.bmrKcal)} kcal` : null,
-                          scan.visceralFatG != null ? `VAT ${Math.round(scan.visceralFatG)} g` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ") || "No metrics recorded"}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      {scan.r2Key.startsWith("dexa/") && (
+                      <div className="flex items-center gap-1">
+                        {scan.sourceUrl && (
+                          <a
+                            href={scan.sourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="rounded-lg px-2 py-1 text-xs text-pine hover:bg-black/5 dark:text-emerald-200 dark:hover:bg-white/5"
+                          >
+                            Open ↗
+                          </a>
+                        )}
                         <Button
-                          variant="secondary"
-                          className="min-h-8 px-2.5 text-xs"
-                          onClick={() => setViewingScan(scan)}
+                          variant="ghost"
+                          className="min-h-8 px-2 text-xs text-rock hover:text-ember"
+                          disabled={deleteDexa.isPending}
+                          onClick={() => deleteDexa.mutate(scan.id)}
+                          aria-label="Delete DEXA scan"
                         >
-                          View
+                          ✕
                         </Button>
-                      )}
-                      {scan.status === "review" && (
-                        <Button
-                          variant="secondary"
-                          className="min-h-8 px-2.5 text-xs"
-                          onClick={() => setReviewScan(scan)}
-                        >
-                          Review
-                        </Button>
-                      )}
-                      <Button
-                        variant="ghost"
-                        className="min-h-8 px-2 text-xs text-rock hover:text-ember"
-                        disabled={deleteDexa.isPending}
-                        onClick={() => {
-                          if (reviewScan?.id === scan.id) setReviewScan(null);
-                          if (viewingScan?.id === scan.id) setViewingScan(null);
-                          deleteDexa.mutate(scan.id);
-                        }}
-                        aria-label="Delete DEXA scan"
-                      >
-                        ✕
-                      </Button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </Card>
-
-          {/* Nutrition Targets & Alerts (moved from Food tab) */}
-          {!isOnboarding && nutritionQuery.data && (
-            <NutritionSettingsPanel
-              settings={nutritionQuery.data.settings}
-              bmrLabel={nutritionQuery.data.targets.bmr.label}
-              bmrKcal={nutritionQuery.data.targets.bmr.bmrKcal}
-            />
-          )}
         </>
       )}
     </section>

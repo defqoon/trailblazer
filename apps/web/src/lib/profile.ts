@@ -69,34 +69,13 @@ export function useUploadAvatar() {
   });
 }
 
-export function useUploadDexa() {
+export function useImportBodySpecLink() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (file: File): Promise<{ scan: DexaScanDto }> => {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch("/api/dexa/upload", {
+    mutationFn: (url: string) =>
+      api<{ imported: number; scans: DexaScanDto[]; profile: ProfileDto }>("/dexa/import-link", {
         method: "POST",
-        body: form,
-        credentials: "same-origin",
-      });
-      if (!res.ok) throw new ApiError(res.status, await res.text());
-      return res.json() as Promise<{ scan: DexaScanDto }>;
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["profile"] });
-      qc.invalidateQueries({ queryKey: ["nutrition"] });
-    },
-  });
-}
-
-export function useConfirmDexa() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, values }: { id: number; values: DexaScanValues }) =>
-      api<{ scan: DexaScanDto }>(`/dexa/${id}`, {
-        method: "PATCH",
-        body: JSON.stringify(values),
+        body: JSON.stringify({ url }),
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["profile"] });
