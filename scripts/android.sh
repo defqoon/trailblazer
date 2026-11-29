@@ -20,7 +20,7 @@ case "${1:-}" in
     echo "APK: $APK"
     ;;
   install)
-    adb install -r "$APK"
+    adb install --user 0 -r "$APK"
     ;;
   devices)
     adb devices -l

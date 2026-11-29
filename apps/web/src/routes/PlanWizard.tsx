@@ -24,7 +24,6 @@ import {
 } from "@trailblazer/shared";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { Connections } from "../components/Connections";
 import { LoadChart } from "../components/LoadChart";
 import { WorkoutCard } from "../components/WorkoutCard";
 import { Badge, Button, Card, ChoiceCards, Chips, CountPicker, DurationInput, Field, inputClass, NumberInput, Toggle } from "../components/ui";
@@ -415,8 +414,20 @@ function CurrentStep({ draft, setProfile }: StepProps) {
           )}
         </Card>
       ) : (
-        <p className="text-xs text-rock">Tip: connect Strava (Settings, or the Health step) and these values can be filled in for you.</p>
+        <p className="text-xs text-rock">Tip: connect Strava in Settings and these values can be filled in for you.</p>
       )}
+
+      <Field label="Experience with this kind of event">
+        <ChoiceCards<AthleteProfile["experience"]>
+          value={draft.profile.experience}
+          onChange={(experience) => setProfile({ experience })}
+          options={[
+            { value: "beginner", label: "New to it", description: "First event of this size, or under a year of regular training" },
+            { value: "intermediate", label: "Some experience", description: "Done a few similar events, train most weeks" },
+            { value: "advanced", label: "Experienced", description: "Years of consistent training, raced this distance before" },
+          ]}
+        />
+      </Field>
 
       <Field label="Training sessions per week" hint="On average over the last 4–6 weeks, all sports.">
         <CountPicker ariaLabel="Sessions per week" value={Math.min(c.sessionsPerWeek, 10)} max={10} onChange={(sessionsPerWeek) => set({ sessionsPerWeek })} />
@@ -640,66 +651,7 @@ function WorkoutsStep({ draft, setProfile }: StepProps) {
   );
 }
 
-// ---- 8. Health -------------------------------------------------------------
-
-function HealthStep({ draft, setProfile }: StepProps) {
-  const p = draft.profile;
-  const strava = useStravaStatus();
-  const summary = useStravaSummary(Boolean(strava.data?.connected));
-  const observed = summary.data?.maxHrObserved ?? null;
-
-  return (
-    <div className="space-y-5">
-      <Field label="Weight" hint="Used for nutrition targets. Once your scale is connected, it updates automatically.">
-        <NumberInput value={p.weightKg} onChange={(v) => setProfile({ weightKg: v ?? 0 })} suffix="kg" />
-      </Field>
-
-      <div className="space-y-2">
-        <Toggle
-          label="I have a recent DEXA scan"
-          description="From the last 12 months. Lean mass makes energy and protein targets much more accurate."
-          checked={p.dexa.recent}
-          onChange={(recent) => setProfile({ dexa: { recent, date: recent ? p.dexa.date : null } })}
-        />
-        {p.dexa.recent && (
-          <Field label="Scan date" hint="You'll be able to upload the report in the Body section (coming soon) and it'll be read automatically.">
-            <input type="date" className={inputClass} max={todayIso()} value={p.dexa.date ?? ""} onChange={(e) => setProfile({ dexa: { recent: true, date: e.target.value || null } })} />
-          </Field>
-        )}
-      </div>
-
-      <div className="space-y-2">
-        <h2 className="text-sm font-semibold">Heart rate</h2>
-        <p className="text-xs text-rock">Connect your accounts so heart-rate zones come from real data: during activities (Strava) and at rest (Garmin).</p>
-        <Connections returnPath="/plan/new" />
-        {observed && p.maxHr !== observed && (
-          <Card className="flex items-center justify-between gap-3 text-sm">
-            <span>
-              Highest heart rate in your Strava activities: <strong>{observed} bpm</strong>
-            </span>
-            <Button variant="secondary" onClick={() => setProfile({ maxHr: observed })}>
-              Use it
-            </Button>
-          </Card>
-        )}
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Max heart rate">
-            <NumberInput value={p.maxHr} allowEmpty integer onChange={(maxHr) => setProfile({ maxHr })} suffix="bpm" />
-          </Field>
-          <Field label="Resting heart rate" hint="Measure it lying down, first thing in the morning.">
-            <NumberInput value={p.restingHr} allowEmpty integer onChange={(restingHr) => setProfile({ restingHr })} suffix="bpm" />
-          </Field>
-        </div>
-      </div>
-
-      <Field label="Injuries or niggles" hint="Past or current, e.g. Achilles tendinopathy 2024, left knee on long descents.">
-        <textarea className={`${inputClass} min-h-24 py-2`} value={p.injuries} onChange={(e) => setProfile({ injuries: e.target.value })} />
-      </Field>
-    </div>
-  );
-}
-
-// ---- 9. Review -------------------------------------------------------------
+// ---- 7. Review -------------------------------------------------------------
 
 function ReviewStep({ draft, setDraft }: StepProps) {
   const preview = useMemo(() => {
@@ -795,42 +747,6 @@ const STEPS: Step[] = [
     render: (p) => <EventStep {...p} />,
   },
   {
-    id: "you",
-    title: "About you",
-    subtitle: "Used for recovery cadence and heart-rate zones.",
-    render: ({ draft, setProfile }) => {
-      const p = draft.profile;
-      return (
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Age">
-              <NumberInput value={p.age} onChange={(v) => setProfile({ age: v ?? 0 })} integer />
-            </Field>
-            <Field label="Sex">
-              <select className={inputClass} value={p.sex} onChange={(e) => setProfile({ sex: e.target.value as AthleteProfile["sex"] })}>
-                <option value="male">Male</option>
-                <option value="female">Female</option>
-                <option value="unspecified">Prefer not to say</option>
-              </select>
-            </Field>
-          </div>
-          <Field label="Experience with this kind of event">
-            <ChoiceCards<AthleteProfile["experience"]>
-              value={p.experience}
-              onChange={(experience) => setProfile({ experience })}
-              options={[
-                { value: "beginner", label: "New to it", description: "First event of this size, or under a year of regular training" },
-                { value: "intermediate", label: "Some experience", description: "Done a few similar events, train most weeks" },
-                { value: "advanced", label: "Experienced", description: "Years of consistent training, raced this distance before" },
-              ]}
-            />
-          </Field>
-        </div>
-      );
-    },
-    validate: (d) => (d.profile.age < 14 || d.profile.age > 90 ? "Enter an age between 14 and 90." : null),
-  },
-  {
     id: "current",
     title: "Your current training",
     subtitle: "Where you're starting from. The plan builds up from here.",
@@ -864,19 +780,6 @@ const STEPS: Step[] = [
     title: "Workouts & terrain",
     subtitle: "What kind of training can you do?",
     render: (p) => <WorkoutsStep {...p} />,
-  },
-  {
-    id: "health",
-    title: "Health",
-    subtitle: "Weight, body composition and heart rate.",
-    validate: (d) => {
-      if (d.profile.weightKg < 30 || d.profile.weightKg > 250) return "Enter your weight in kg.";
-      if (d.profile.dexa.recent && !d.profile.dexa.date) return "Add the date of your DEXA scan.";
-      if (d.profile.maxHr !== null && (d.profile.maxHr < 120 || d.profile.maxHr > 230)) return "Max heart rate should be between 120 and 230.";
-      if (d.profile.restingHr !== null && (d.profile.restingHr < 30 || d.profile.restingHr > 100)) return "Resting heart rate should be between 30 and 100.";
-      return null;
-    },
-    render: (p) => <HealthStep {...p} />,
   },
   {
     id: "review",

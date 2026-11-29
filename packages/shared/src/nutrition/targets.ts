@@ -22,26 +22,27 @@ export interface BmrResult {
 
 export interface BmrInputs {
   settings: Pick<NutritionSettings, "dexaBmrKcal" | "dexaLeanMassKg">;
-  dexaScan?: { leanMassKg?: number | null } | null;
+  dexaScan?: { leanMassKg?: number | null; bmrKcal?: number | null } | null;
   latestBody?: { weightKg?: number | null; fatPct?: number | null; bmrKcal?: number | null } | null;
-  profile?: Pick<AthleteProfile, "age" | "sex" | "weightKg"> | null;
+  profile?: Pick<AthleteProfile, "age" | "sex" | "weightKg" | "heightCm"> | null;
 }
 
 const katchMcArdle = (leanMassKg: number) => Math.round(370 + 21.6 * leanMassKg);
 
 /**
  * Determine resting metabolic rate (BMR) from the most accurate available source:
- * 1. Explicit DEXA RMR/BMR in settings
+ * 1. Explicit DEXA RMR/BMR (settings or confirmed DEXA scan)
  * 2. DEXA lean mass (from latest confirmed DEXA scan or settings) via Katch-McArdle
  * 3. Smart scale (Renpho) BMR or body-fat-derived lean mass
- * 4. Profile-based estimate (age, sex, weight)
+ * 4. Profile-based Mifflin-St Jeor estimate (age, sex, weight, height)
  */
 export function computeBmr(inputs: BmrInputs): BmrResult {
   const { settings, dexaScan, latestBody, profile } = inputs;
 
-  if (settings.dexaBmrKcal && settings.dexaBmrKcal > 0) {
+  const dexaBmr = settings.dexaBmrKcal ?? dexaScan?.bmrKcal ?? null;
+  if (dexaBmr && dexaBmr > 0) {
     return {
-      bmrKcal: Math.round(settings.dexaBmrKcal),
+      bmrKcal: Math.round(dexaBmr),
       source: "dexa_bmr",
       label: "DEXA scan RMR",
     };
@@ -75,12 +76,12 @@ export function computeBmr(inputs: BmrInputs): BmrResult {
 
   const weightKg = latestBody?.weightKg ?? profile?.weightKg ?? null;
   if (weightKg) {
-    // Mifflin-St Jeor using average adult height (175 cm male / 163 cm female / 170 cm unspecified)
+    // Mifflin-St Jeor using profile height if provided, otherwise average adult height
     const age = profile?.age ?? 35;
     const sex = profile?.sex ?? "unspecified";
-    const assumedHeightCm = sex === "male" ? 175 : sex === "female" ? 163 : 170;
+    const heightCm = profile?.heightCm ?? (sex === "male" ? 175 : sex === "female" ? 163 : 170);
     const sexOffset = sex === "male" ? 5 : sex === "female" ? -161 : -78;
-    const bmr = Math.round(10 * weightKg + 6.25 * assumedHeightCm - 5 * age + sexOffset);
+    const bmr = Math.round(10 * weightKg + 6.25 * heightCm - 5 * age + sexOffset);
     return {
       bmrKcal: Math.max(1100, bmr),
       source: "profile_estimate",

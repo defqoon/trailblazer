@@ -101,3 +101,26 @@ export interface NutritionDayDto {
   recommendations: NutritionRecommendation[];
   weightTrend: WeightTrendSummary;
 }
+
+export interface DexaScanDto {
+  id: number;
+  scanDate: string;
+  status: "processing" | "review" | "confirmed" | "failed";
+  r2Key: string;
+  totalFatPct: number | null;
+  fatMassKg: number | null;
+  leanMassKg: number | null;
+  boneMassKg: number | null;
+  visceralFatG: number | null;
+  boneDensityTScore: number | null;
+  bmrKcal: number | null;
+  createdAt: string;
+}
+
+export interface ProfileDto {
+  profile: AthleteProfile | null;
+  completed: boolean;
+  latestScaleWeightKg: number | null;
+  latestScaleFatPct: number | null;
+  dexaScans: DexaScanDto[];
+}

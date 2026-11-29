@@ -31,8 +31,6 @@ async function loadProfile(d1: D1Database): Promise<AthleteProfile | null> {
   return parsed.success ? parsed.data : null;
 }
 
-planRoutes.get("/profile", async (c) => c.json({ profile: await loadProfile(c.env.DB) }));
-
 planRoutes.get("/plan/current", async (c) => {
   const db = getDb(c.env.DB);
   const profile = await loadProfile(c.env.DB);
