@@ -5,7 +5,15 @@ import { computeBmr, computeDailyTargets, detectTrainingFocus, estimateWorkoutKc
 import { computeWeightTrend } from "./weightTrend";
 
 describe("nutrition engine", () => {
-  it("prioritizes DEXA BMR over DEXA lean mass, scale BMR, and profile", () => {
+  it("prioritizes imported DEXA scan RMR over legacy settings, DEXA lean mass, scale BMR, and profile", () => {
+    const res0 = computeBmr({
+      settings: { dexaBmrKcal: 1850, dexaLeanMassKg: 60 },
+      dexaScan: { bmrKcal: 2110, leanMassKg: 69.7 },
+      latestBody: { weightKg: 75, fatPct: 18, bmrKcal: 1700 },
+    });
+    expect(res0.source).toBe("dexa_bmr");
+    expect(res0.bmrKcal).toBe(2110);
+
     const res1 = computeBmr({
       settings: { dexaBmrKcal: 1850, dexaLeanMassKg: 60 },
       latestBody: { weightKg: 75, fatPct: 18, bmrKcal: 1700 },

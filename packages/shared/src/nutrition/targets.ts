@@ -39,7 +39,7 @@ const katchMcArdle = (leanMassKg: number) => Math.round(370 + 21.6 * leanMassKg)
 export function computeBmr(inputs: BmrInputs): BmrResult {
   const { settings, dexaScan, latestBody, profile } = inputs;
 
-  const dexaBmr = settings.dexaBmrKcal ?? dexaScan?.bmrKcal ?? null;
+  const dexaBmr = dexaScan?.bmrKcal ?? settings.dexaBmrKcal ?? null;
   if (dexaBmr && dexaBmr > 0) {
     return {
       bmrKcal: Math.round(dexaBmr),
