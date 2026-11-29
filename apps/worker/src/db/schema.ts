@@ -245,3 +245,21 @@ export const integrationTokens = sqliteTable("integration_tokens", {
   /** Set by the app on every write (nullable: SQLite can't ADD COLUMN with a computed default). */
   updatedAt: text("updated_at"),
 });
+
+/** Tracks Gemini API calls & token counts (bucketed by Pacific Time day to match Google AI Studio RPD resets). */
+export const aiUsageLog = sqliteTable(
+  "ai_usage_log",
+  {
+    id: id(),
+    /** YYYY-MM-DD in America/Los_Angeles (Google AI Studio RPD resets at midnight PT). */
+    ptDate: text("pt_date").notNull(),
+    operation: text("operation").notNull(), // food_estimate | food_transcribe
+    model: text("model").notNull(),
+    promptTokens: integer("prompt_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    totalTokens: integer("total_tokens").notNull().default(0),
+    status: text("status").notNull().default("ok"), // ok | rate_limited | error
+    createdAt: createdAt(),
+  },
+  (t) => [index("ai_usage_pt_date").on(t.ptDate)],
+);

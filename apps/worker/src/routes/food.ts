@@ -17,8 +17,15 @@ import { desc, eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { foodEntries, nutritionSettings } from "../db/schema";
 import type { AppEnv } from "../env";
+import { getAiUsageSummary, recordAiUsage } from "../lib/aiUsage";
 import { getDb } from "../lib/db";
-import { AiNotConfiguredError, estimateFoodWithAi, transcribeFoodAudioWithAi } from "../lib/foodAi";
+import {
+  AiNotConfiguredError,
+  DEFAULT_GEMINI_MODEL,
+  estimateFoodWithAi,
+  GeminiApiError,
+  transcribeFoodAudioWithAi,
+} from "../lib/foodAi";
 import { parseBody } from "../lib/validate";
 
 export const foodRoutes = new Hono<AppEnv>();
@@ -152,6 +159,7 @@ foodRoutes.post("/food/estimate", async (c) => {
   }
 
   const threshold = await loadUncertaintyThreshold(c.env.DB);
+  const model = c.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
   try {
     const result = await estimateFoodWithAi(c.env, {
       description: req.description,
@@ -160,6 +168,14 @@ foodRoutes.post("/food/estimate", async (c) => {
       imageMediaType,
       clarifications: req.clarifications,
       uncertaintyThresholdKcal: threshold,
+    });
+    await recordAiUsage(c.env.DB, {
+      operation: "food_estimate",
+      model: result.model,
+      promptTokens: result.usage.promptTokens,
+      outputTokens: result.usage.outputTokens,
+      totalTokens: result.usage.totalTokens,
+      status: "ok",
     });
     return c.json({
       photoKey,
@@ -171,7 +187,13 @@ foodRoutes.post("/food/estimate", async (c) => {
     if (err instanceof AiNotConfiguredError) {
       return c.json({ error: err.message }, 503);
     }
-    return c.json({ error: err instanceof Error ? err.message : "Food estimation failed" }, 502);
+    const isRateLimited = err instanceof GeminiApiError && err.status === 429;
+    await recordAiUsage(c.env.DB, {
+      operation: "food_estimate",
+      model,
+      status: isRateLimited ? "rate_limited" : "error",
+    });
+    return c.json({ error: err instanceof Error ? err.message : "Food estimation failed" }, isRateLimited ? 429 : 502);
   }
 });
 
@@ -278,10 +300,19 @@ foodRoutes.post("/food/transcribe", async (c) => {
   }
 
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const model = c.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
   try {
     const result = await transcribeFoodAudioWithAi(c.env, {
       audioBase64: bytesToBase64(bytes),
       mimeType,
+    });
+    await recordAiUsage(c.env.DB, {
+      operation: "food_transcribe",
+      model: result.model,
+      promptTokens: result.usage.promptTokens,
+      outputTokens: result.usage.outputTokens,
+      totalTokens: result.usage.totalTokens,
+      status: "ok",
     });
     return c.json({
       transcript: result.transcript,
@@ -292,8 +323,20 @@ foodRoutes.post("/food/transcribe", async (c) => {
     if (err instanceof AiNotConfiguredError) {
       return c.json({ error: err.message }, 503);
     }
-    return c.json({ error: err instanceof Error ? err.message : "Audio transcription failed" }, 502);
+    const isRateLimited = err instanceof GeminiApiError && err.status === 429;
+    await recordAiUsage(c.env.DB, {
+      operation: "food_transcribe",
+      model,
+      status: isRateLimited ? "rate_limited" : "error",
+    });
+    return c.json({ error: err instanceof Error ? err.message : "Audio transcription failed" }, isRateLimited ? 429 : 502);
   }
+});
+
+/** Daily (midnight PT reset) & 7-day Gemini API usage summary for the Today tab. */
+foodRoutes.get("/ai/usage", async (c) => {
+  const model = c.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+  return c.json(await getAiUsageSummary(c.env.DB, model));
 });
 
 /**

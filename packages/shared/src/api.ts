@@ -164,3 +164,19 @@ export interface ProfileDto {
   latestScale: LatestScaleDto | null;
   dexaScans: DexaScanDto[];
 }
+
+export interface AiUsageDto {
+  model: string;
+  ptDate: string;
+  today: {
+    requests: number;
+    okRequests: number;
+    rateLimited: number;
+    errors: number;
+    totalTokens: number;
+  };
+  last7Days: {
+    requests: number;
+    totalTokens: number;
+  };
+}
