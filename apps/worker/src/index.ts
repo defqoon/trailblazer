@@ -5,6 +5,7 @@ import { foodRoutes } from "./routes/food";
 import { healthRoutes } from "./routes/health";
 import { nutritionRoutes } from "./routes/nutrition";
 import { planRoutes } from "./routes/plan";
+import { profileRoutes } from "./routes/profile";
 import { stravaRoutes } from "./routes/strava";
 
 export const app = new Hono<AppEnv>().basePath("/api");
@@ -21,6 +22,7 @@ app.get("/health", async (c) => {
 });
 
 app.route("/", planRoutes);
+app.route("/", profileRoutes);
 app.route("/", stravaRoutes);
 app.route("/", healthRoutes);
 app.route("/", foodRoutes);

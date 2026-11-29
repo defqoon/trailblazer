@@ -8,6 +8,7 @@ import { ChatPage } from "./routes/Chat";
 import { FoodPage } from "./routes/Food";
 import { PlanPage } from "./routes/Plan";
 import { PlanWizardPage } from "./routes/PlanWizard";
+import { ProfilePage } from "./routes/Profile";
 import { SettingsPage } from "./routes/Settings";
 import { TodayPage } from "./routes/Today";
 import { TrendsPage } from "./routes/Trends";
@@ -22,6 +23,7 @@ const router = createBrowserRouter([
       { path: "plan", element: <PlanPage /> },
       { path: "plan/new", element: <PlanWizardPage /> },
       { path: "food", element: <FoodPage /> },
+      { path: "profile", element: <ProfilePage /> },
       { path: "chat", element: <ChatPage /> },
       { path: "trends", element: <TrendsPage /> },
       { path: "settings", element: <SettingsPage /> },

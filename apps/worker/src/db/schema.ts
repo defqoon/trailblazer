@@ -175,6 +175,7 @@ export const dexaScans = sqliteTable("dexa_scans", {
   boneMassKg: real("bone_mass_kg"),
   visceralFatG: real("visceral_fat_g"),
   boneDensityTScore: real("bmd_t_score"),
+  bmrKcal: real("bmr_kcal"),
   regions: text("regions", { mode: "json" }), // { arms, legs, trunk, android, gynoid: {fatKg, leanKg} }
   extracted: text("extracted", { mode: "json" }),
   createdAt: createdAt(),

@@ -1,18 +1,35 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { NavLink, Outlet } from "react-router";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { isNativeApp } from "../lib/healthConnect";
+import { PROFILE_SKIP_KEY, useProfile } from "../lib/profile";
 
 const tabs = [
   { to: "/", label: "Today", icon: "☀" },
   { to: "/plan", label: "Plan", icon: "▤" },
   { to: "/food", label: "Food", icon: "◍" },
-  { to: "/chat", label: "Coach", icon: "✦" },
+  { to: "/profile", label: "Profile", icon: "◉" },
   { to: "/trends", label: "Trends", icon: "↗" },
 ];
 
 export function Layout() {
   const qc = useQueryClient();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const profile = useProfile();
+
+  // First-time / incomplete profile prompt: route once to Profile onboarding (unless skipped this session).
+  useEffect(() => {
+    if (!profile.data || profile.data.completed) return;
+    if (location.pathname.startsWith("/profile")) return;
+    try {
+      if (sessionStorage.getItem(PROFILE_SKIP_KEY) === "1") return;
+    } catch {
+      /* ignore */
+    }
+    navigate("/profile?onboarding=1", { replace: true });
+  }, [profile.data, location.pathname, navigate]);
+
   // In the Android app: quietly sync Health Connect when the app opens (at most every few hours).
   useEffect(() => {
     if (!isNativeApp()) return;

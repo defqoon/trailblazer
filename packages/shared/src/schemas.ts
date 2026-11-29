@@ -63,6 +63,8 @@ export const athleteProfileSchema = z.object({
   sex: z.enum(["male", "female", "unspecified"]),
   experience: z.enum(["beginner", "intermediate", "advanced"]),
   weightKg: z.number().min(30).max(250),
+  heightCm: z.number().min(100).max(240).nullable().optional(),
+  profileUpdatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
   current: z.object({
     weeklyHours: z.number().min(0).max(30),
     sessionsPerWeek: z.number().int().min(0).max(14),
@@ -301,6 +303,26 @@ export const renphoCsvImportSchema = z.object({
   csv: z.string().min(10).max(2_000_000),
 });
 export type RenphoCsvImport = z.infer<typeof renphoCsvImportSchema>;
+
+export const basicProfileUpdateSchema = z.object({
+  age: z.number().int().min(14).max(90),
+  sex: z.enum(["male", "female", "unspecified"]),
+  weightKg: z.number().min(30).max(250),
+  heightCm: z.number().min(100).max(240).nullable().optional(),
+});
+export type BasicProfileUpdate = z.infer<typeof basicProfileUpdateSchema>;
+
+export const dexaScanValuesSchema = z.object({
+  scanDate: isoDate,
+  totalFatPct: z.number().min(2).max(70).nullable().optional(),
+  fatMassKg: z.number().min(0).max(150).nullable().optional(),
+  leanMassKg: z.number().min(15).max(150).nullable().optional(),
+  boneMassKg: z.number().min(0.5).max(15).nullable().optional(),
+  visceralFatG: z.number().min(0).max(10000).nullable().optional(),
+  boneDensityTScore: z.number().min(-6).max(6).nullable().optional(),
+  bmrKcal: z.number().min(800).max(4500).nullable().optional(),
+});
+export type DexaScanValues = z.infer<typeof dexaScanValuesSchema>;
 
 /** Phone health data (Android Health Connect) pushed by the native app. */
 export const healthSyncSchema = z.object({
