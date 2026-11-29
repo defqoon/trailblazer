@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import {
   notificationPermission,
   requestNotificationPermission,
+  sendTestCalorieNotification,
   syncWeeklyWeighInReminder,
 } from "../lib/notifications";
 import { useSaveNutritionSettings } from "../lib/nutrition";
@@ -23,6 +24,7 @@ export function NutritionSettingsPanel({
 }) {
   const [draft, setDraft] = useState<NutritionSettings>(settings);
   const [perm, setPerm] = useState<"granted" | "denied" | "prompt" | "unsupported">("prompt");
+  const [testStatus, setTestStatus] = useState<string | null>(null);
   const save = useSaveNutritionSettings();
 
   useEffect(() => {
@@ -38,6 +40,10 @@ export function NutritionSettingsPanel({
 
   const handleSave = async () => {
     const res = await save.mutateAsync(draft);
+    if ((res.settings.calorieAlertEnabled || res.settings.weighInReminderEnabled) && perm === "prompt") {
+      const ok = await requestNotificationPermission();
+      setPerm(ok ? "granted" : "denied");
+    }
     await syncWeeklyWeighInReminder(res.settings);
     onSaved?.();
   };
@@ -163,7 +169,22 @@ export function NutritionSettingsPanel({
               Enable notifications
             </Button>
           )}
-          {perm === "granted" && <Badge tone="accent">notifications on</Badge>}
+          {perm === "granted" && (
+            <div className="flex items-center gap-2">
+              <Badge tone="accent">notifications on</Badge>
+              <Button
+                variant="ghost"
+                className="min-h-8 px-2.5 text-xs"
+                onClick={async () => {
+                  const ok = await sendTestCalorieNotification();
+                  setTestStatus(ok ? "Test sent" : "Could not send notification");
+                  setTimeout(() => setTestStatus(null), 2500);
+                }}
+              >
+                {testStatus ?? "Send test"}
+              </Button>
+            </div>
+          )}
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
