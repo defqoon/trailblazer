@@ -1,8 +1,9 @@
 import type { AthleteProfile, DexaScanDto, DexaScanValues } from "@trailblazer/shared";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
+import { NutritionSettingsPanel } from "../components/NutritionSettingsPanel";
 import { Badge, Button, Card, Field, inputClass, NumberInput } from "../components/ui";
-import { localIsoDate } from "../lib/nutrition";
+import { localIsoDate, useNutritionDay } from "../lib/nutrition";
 import {
   PROFILE_SKIP_KEY,
   useConfirmDexa,
@@ -178,6 +179,7 @@ export function ProfilePage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const profileQuery = useProfile();
+  const nutritionQuery = useNutritionDay(localIsoDate());
   const saveProfile = useSaveProfile();
   const uploadAvatar = useUploadAvatar();
   const uploadDexa = useUploadDexa();
@@ -582,6 +584,15 @@ export function ProfilePage() {
               </ul>
             )}
           </Card>
+
+          {/* Nutrition Targets & Alerts (moved from Food tab) */}
+          {!isOnboarding && nutritionQuery.data && (
+            <NutritionSettingsPanel
+              settings={nutritionQuery.data.settings}
+              bmrLabel={nutritionQuery.data.targets.bmr.label}
+              bmrKcal={nutritionQuery.data.targets.bmr.bmrKcal}
+            />
+          )}
         </>
       )}
     </section>

@@ -7,10 +7,8 @@ import {
 } from "@trailblazer/shared";
 import { useEffect, useRef, useState } from "react";
 import { FoodPresetsPicker } from "../components/FoodPresetsPicker";
-import { NutritionSettingsPanel } from "../components/NutritionSettingsPanel";
 import { Badge, Button, Card, inputClass, NumberInput } from "../components/ui";
-import { WeightProgressCard } from "../components/WeightProgressCard";
-import { maybeNotifyCalorieLimit, syncWeeklyWeighInReminder } from "../lib/notifications";
+import { maybeNotifyCalorieLimit } from "../lib/notifications";
 import {
   localIsoDate,
   shiftIsoDate,
@@ -38,39 +36,11 @@ function defaultMealForHour(): MealType {
   return "snack";
 }
 
-function MacroBar({
-  label,
-  value,
-  target,
-  colorClass,
-}: {
-  label: string;
-  value: number;
-  target: number;
-  colorClass: string;
-}) {
-  const pct = target > 0 ? Math.min(100, Math.round((value / target) * 100)) : 0;
-  return (
-    <div className="space-y-1">
-      <div className="flex items-baseline justify-between text-xs">
-        <span className="font-medium">{label}</span>
-        <span className="text-rock">
-          <strong className="text-neutral-900 dark:text-neutral-100">{Math.round(value)}g</strong> / {target}g
-        </span>
-      </div>
-      <div className="h-2 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
-        <div className={`h-full rounded-full transition-all ${colorClass}`} style={{ width: `${pct}%` }} />
-      </div>
-    </div>
-  );
-}
-
 const PORTION_SCALES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
 export function FoodPage() {
   const today = localIsoDate();
   const [date, setDate] = useState(today);
-  const [showSettings, setShowSettings] = useState(false);
 
   // Composer state
   const [meal, setMeal] = useState<MealType>(defaultMealForHour);
@@ -112,7 +82,6 @@ export function FoodPage() {
       alertTriggered: day.alertTriggered,
       enabled: day.settings.calorieAlertEnabled,
     });
-    syncWeeklyWeighInReminder(day.settings);
   }, [day, date, today]);
 
   useEffect(() => {
@@ -275,11 +244,6 @@ export function FoodPage() {
     resetComposer();
   };
 
-  const usedPct =
-    day && day.targets.adjustedKcal > 0
-      ? Math.min(100, Math.round((day.totals.kcal / day.targets.adjustedKcal) * 100))
-      : 0;
-
   return (
     <section className="space-y-4 pt-2 pb-6">
       <div className="flex items-center justify-between gap-2">
@@ -299,135 +263,11 @@ export function FoodPage() {
           >
             →
           </Button>
-          <Button
-            variant="secondary"
-            className="ml-1 min-h-9 px-3 text-xs"
-            onClick={() => setShowSettings((s) => !s)}
-          >
-            {showSettings ? "Done" : "Targets"}
-          </Button>
         </div>
       </div>
 
-      {dayQuery.isPending && <Card className="text-sm text-rock">Loading today's nutrition…</Card>}
-      {dayQuery.isError && <Card className="text-sm text-ember">Could not load nutrition: {dayQuery.error.message}</Card>}
-
-      {day && (
-        <>
-          {showSettings && (
-            <NutritionSettingsPanel
-              settings={day.settings}
-              bmrLabel={day.targets.bmr.label}
-              bmrKcal={day.targets.bmr.bmrKcal}
-              onSaved={() => setShowSettings(false)}
-            />
-          )}
-
-          {/* Daily Calorie Budget Card */}
-          <Card className="space-y-3">
-            <div className="flex items-baseline justify-between gap-2">
-              <div>
-                <p className="text-xs uppercase tracking-wide text-rock">Remaining today</p>
-                <p
-                  className={`text-3xl font-bold tracking-tight ${
-                    day.remainingKcal < 0
-                      ? "text-ember"
-                      : day.alertTriggered
-                        ? "text-amber-600 dark:text-amber-400"
-                        : "text-pine dark:text-emerald-200"
-                  }`}
-                >
-                  {day.remainingKcal >= 0
-                    ? `${Math.round(day.remainingKcal)} kcal`
-                    : `${Math.abs(Math.round(day.remainingKcal))} kcal over`}
-                </p>
-              </div>
-              <div className="text-right text-xs text-rock">
-                <Badge tone="accent">{day.targets.trainingFocus}</Badge>
-                <p className="mt-1">{usedPct}% of {day.targets.adjustedKcal} kcal</p>
-              </div>
-            </div>
-
-            <div className="h-2.5 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  day.remainingKcal < 0
-                    ? "bg-ember"
-                    : day.alertTriggered
-                      ? "bg-amber-500"
-                      : "bg-pine dark:bg-emerald-400"
-                }`}
-                style={{ width: `${usedPct}%` }}
-              />
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 rounded-xl bg-black/[0.03] p-2.5 text-center text-xs dark:bg-white/[0.04]">
-              <div>
-                <div className="text-rock">Morning goal</div>
-                <div className="font-semibold">{day.targets.baseKcal}</div>
-              </div>
-              <div>
-                <div className="text-rock">+ Workouts</div>
-                <div className="font-semibold text-moss dark:text-emerald-300">+{day.targets.workoutCreditKcal}</div>
-              </div>
-              <div>
-                <div className="text-rock">− Food</div>
-                <div className="font-semibold">−{day.totals.kcal}</div>
-              </div>
-            </div>
-
-            {day.targets.heavyDayGuardApplied && (
-              <p className="text-xs text-rock">
-                Heavy training day guard active: deficit softened to −250 kcal to protect recovery.
-              </p>
-            )}
-
-            {/* Macros */}
-            <div className="grid gap-2.5 pt-1 sm:grid-cols-3">
-              <MacroBar
-                label="Protein"
-                value={day.totals.proteinG}
-                target={day.targets.macros.proteinG}
-                colorClass="bg-pine dark:bg-emerald-400"
-              />
-              <MacroBar
-                label="Carbs"
-                value={day.totals.carbsG}
-                target={day.targets.macros.carbsG}
-                colorClass="bg-sky-600 dark:bg-sky-400"
-              />
-              <MacroBar
-                label="Fat"
-                value={day.totals.fatG}
-                target={day.targets.macros.fatG}
-                colorClass="bg-amber-500"
-              />
-            </div>
-
-            {/* Recommendations */}
-            {day.recommendations.length > 0 && (
-              <div className="space-y-2 border-t border-black/10 pt-3 dark:border-white/10">
-                {day.recommendations.map((rec) => (
-                  <div
-                    key={rec.id}
-                    className={`rounded-xl px-3 py-2 text-xs ${
-                      rec.tone === "warn"
-                        ? "bg-ember/10 text-ember"
-                        : rec.tone === "success"
-                          ? "bg-moss/10 text-pine dark:text-emerald-200"
-                          : "bg-black/[0.03] text-neutral-800 dark:bg-white/[0.05] dark:text-neutral-200"
-                    }`}
-                  >
-                    <div className="font-semibold">{rec.title}</div>
-                    <div className="opacity-90">{rec.body}</div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
-
-          {/* Meal Composer */}
-          <Card className="space-y-3">
+      {/* Meal Composer */}
+      <Card className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold">Log a meal</h2>
               {draftEstimate && (
@@ -743,65 +583,63 @@ export function FoodPage() {
             )}
           </Card>
 
-          {/* Today's Meals */}
-          <Card className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">
-                {date === today ? "Today's meals" : `Meals on ${date}`} ({day.entries.length})
-              </h2>
-              {day.workouts.length > 0 && (
-                <span className="text-xs text-moss dark:text-emerald-300">
-                  {day.workouts.length} workout{day.workouts.length === 1 ? "" : "s"} (+{day.targets.workoutCreditKcal} kcal)
-                </span>
-              )}
-            </div>
+      {/* Logged Meals */}
+      {dayQuery.isPending && <Card className="text-sm text-rock">Loading logged meals…</Card>}
+      {dayQuery.isError && <Card className="text-sm text-ember">Could not load meals: {dayQuery.error.message}</Card>}
 
-            {day.entries.length === 0 ? (
-              <p className="text-xs text-rock">No meals logged yet for this day.</p>
-            ) : (
-              <ul className="divide-y divide-black/10 dark:divide-white/10">
-                {day.entries.map((entry) => (
-                  <li key={entry.id} className="flex items-start gap-3 py-2.5">
-                    {entry.photoKey && (
-                      <img
-                        src={`/api/food/photo/${entry.photoKey.replace(/^food\//, "")}`}
-                        alt=""
-                        className="h-14 w-14 shrink-0 rounded-lg object-cover"
-                      />
-                    )}
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-1.5">
-                        {entry.meal && <Badge>{MEAL_LABELS[entry.meal]}</Badge>}
-                        <span className="text-sm font-semibold">{Math.round(entry.kcal)} kcal</span>
-                        {entry.kcalMin != null && entry.kcalMax != null && (
-                          <span className="text-[11px] text-rock">
-                            ({Math.round(entry.kcalMin)}–{Math.round(entry.kcalMax)})
-                          </span>
-                        )}
-                      </div>
-                      <p className="truncate text-xs text-neutral-700 dark:text-neutral-300">{entry.description}</p>
-                      <p className="text-[11px] text-rock">
-                        P {entry.proteinG}g · C {entry.carbsG}g · F {entry.fatG}g
-                      </p>
+      {day && (
+        <Card className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">
+              {date === today ? "Today's meals" : `Meals on ${date}`} ({day.entries.length})
+            </h2>
+            <span className="text-xs font-semibold text-pine dark:text-emerald-200">
+              {Math.round(day.totals.kcal)} kcal
+            </span>
+          </div>
+
+          {day.entries.length === 0 ? (
+            <p className="text-xs text-rock">No meals logged yet for this day.</p>
+          ) : (
+            <ul className="divide-y divide-black/10 dark:divide-white/10">
+              {day.entries.map((entry) => (
+                <li key={entry.id} className="flex items-start gap-3 py-2.5">
+                  {entry.photoKey && (
+                    <img
+                      src={`/api/food/photo/${entry.photoKey.replace(/^food\//, "")}`}
+                      alt=""
+                      className="h-14 w-14 shrink-0 rounded-lg object-cover"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5">
+                      {entry.meal && <Badge>{MEAL_LABELS[entry.meal]}</Badge>}
+                      <span className="text-sm font-semibold">{Math.round(entry.kcal)} kcal</span>
+                      {entry.kcalMin != null && entry.kcalMax != null && (
+                        <span className="text-[11px] text-rock">
+                          ({Math.round(entry.kcalMin)}–{Math.round(entry.kcalMax)})
+                        </span>
+                      )}
                     </div>
-                    <Button
-                      variant="ghost"
-                      className="min-h-8 px-2 text-xs text-rock hover:text-ember"
-                      disabled={deleteEntry.isPending}
-                      onClick={() => deleteEntry.mutate(entry.id)}
-                      aria-label="Delete meal"
-                    >
-                      ✕
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Card>
-
-          {/* Weight Progress Card */}
-          <WeightProgressCard trend={day.weightTrend} />
-        </>
+                    <p className="truncate text-xs text-neutral-700 dark:text-neutral-300">{entry.description}</p>
+                    <p className="text-[11px] text-rock">
+                      P {entry.proteinG}g · C {entry.carbsG}g · F {entry.fatG}g
+                    </p>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    className="min-h-8 px-2 text-xs text-rock hover:text-ember"
+                    disabled={deleteEntry.isPending}
+                    onClick={() => deleteEntry.mutate(entry.id)}
+                    aria-label="Delete meal"
+                  >
+                    ✕
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
       )}
     </section>
   );

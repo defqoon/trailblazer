@@ -242,7 +242,19 @@ export function useSpeechDictation(onTranscript: (text: string) => void) {
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     typeof MediaRecorder !== "undefined";
 
-  const mode: "speech" | "recorder" | "none" = ctor ? "speech" : canRecord ? "recorder" : "none";
+  // Android WebView exposes webkitSpeechRecognition but fails without prompting for mic permission;
+  // getUserMedia triggers BridgeWebChromeClient.onPermissionRequest -> Android system mic dialog.
+  const isAndroidWebView =
+    typeof navigator !== "undefined" && navigator.userAgent.includes("TrailblazerAndroid");
+
+  const mode: "speech" | "recorder" | "none" =
+    isAndroidWebView && canRecord
+      ? "recorder"
+      : ctor
+        ? "speech"
+        : canRecord
+          ? "recorder"
+          : "none";
 
   const [listening, setListening] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -273,6 +285,59 @@ export function useSpeechDictation(onTranscript: (text: string) => void) {
     setListening(false);
     setInterimText("");
   }, []);
+
+  const startRecording = useCallback(async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+      const mimeType = pickRecorderMimeType();
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      recorder.onerror = () => {
+        stopStream();
+        mediaRecorderRef.current = null;
+        setListening(false);
+        setError("Could not record audio.");
+      };
+      recorder.onstop = () => {
+        const recordedType = recorder.mimeType || mimeType || "audio/webm";
+        const blob = new Blob(chunksRef.current, { type: recordedType });
+        chunksRef.current = [];
+        mediaRecorderRef.current = null;
+        stopStream();
+        setListening(false);
+
+        if (blob.size === 0) return;
+        setTranscribing(true);
+        void transcribeAudioBlob(blob)
+          .then((text) => {
+            if (text) onTranscriptRef.current(text);
+            else setError("Didn't catch that — try speaking a bit closer to the mic.");
+          })
+          .catch((err) => {
+            setError(err instanceof Error ? err.message : "Audio transcription failed");
+          })
+          .finally(() => setTranscribing(false));
+      };
+
+      recorder.start();
+      setListening(true);
+    } catch (err) {
+      stopStream();
+      const denied = err instanceof DOMException && err.name === "NotAllowedError";
+      setError(
+        denied
+          ? "Microphone permission denied — allow microphone access in system settings."
+          : "Voice recording unavailable here.",
+      );
+      setListening(false);
+    }
+  }, [stopStream]);
 
   const toggle = useCallback(() => {
     if (mode === "none" || transcribing) return;
@@ -306,9 +371,17 @@ export function useSpeechDictation(onTranscript: (text: string) => void) {
           }
         };
         rec.onerror = (ev) => {
+          recRef.current = null;
+          setInterimText("");
+          if (
+            canRecord &&
+            (ev.error === "not-allowed" || ev.error === "service-not-allowed" || ev.error === "audio-capture")
+          ) {
+            void startRecording();
+            return;
+          }
           setError(ev.error === "not-allowed" ? "Microphone permission denied" : `Voice error: ${ev.error}`);
           setListening(false);
-          setInterimText("");
         };
         rec.onend = () => {
           recRef.current = null;
@@ -319,62 +392,18 @@ export function useSpeechDictation(onTranscript: (text: string) => void) {
         rec.start();
         setListening(true);
       } catch {
+        if (canRecord) {
+          void startRecording();
+          return;
+        }
         setError("Voice dictation unavailable here — you can use your keyboard mic.");
         setListening(false);
       }
       return;
     }
 
-    // Fallback: MediaRecorder -> Gemini audio transcription
-    void (async () => {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        streamRef.current = stream;
-        chunksRef.current = [];
-        const mimeType = pickRecorderMimeType();
-        const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-        mediaRecorderRef.current = recorder;
-
-        recorder.ondataavailable = (ev) => {
-          if (ev.data.size > 0) chunksRef.current.push(ev.data);
-        };
-        recorder.onerror = () => {
-          stopStream();
-          mediaRecorderRef.current = null;
-          setListening(false);
-          setError("Could not record audio.");
-        };
-        recorder.onstop = () => {
-          const recordedType = recorder.mimeType || mimeType || "audio/webm";
-          const blob = new Blob(chunksRef.current, { type: recordedType });
-          chunksRef.current = [];
-          mediaRecorderRef.current = null;
-          stopStream();
-          setListening(false);
-
-          if (blob.size === 0) return;
-          setTranscribing(true);
-          void transcribeAudioBlob(blob)
-            .then((text) => {
-              if (text) onTranscriptRef.current(text);
-              else setError("Didn't catch that — try speaking a bit closer to the mic.");
-            })
-            .catch((err) => {
-              setError(err instanceof Error ? err.message : "Audio transcription failed");
-            })
-            .finally(() => setTranscribing(false));
-        };
-
-        recorder.start();
-        setListening(true);
-      } catch (err) {
-        stopStream();
-        const denied = err instanceof DOMException && err.name === "NotAllowedError";
-        setError(denied ? "Microphone permission denied" : "Voice recording unavailable here.");
-        setListening(false);
-      }
-    })();
-  }, [ctor, listening, mode, stop, stopStream, transcribing]);
+    void startRecording();
+  }, [canRecord, ctor, listening, mode, startRecording, stop, transcribing]);
 
   useEffect(
     () => () => {
