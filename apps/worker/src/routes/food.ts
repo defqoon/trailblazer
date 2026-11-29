@@ -1,5 +1,6 @@
 import {
   DEFAULT_NUTRITION_SETTINGS,
+  MEAL_TYPES,
   foodEntryCreateSchema,
   foodEntryUpdateSchema,
   foodEstimateRequestSchema,
@@ -7,20 +8,42 @@ import {
   type FoodEntryDto,
   type FoodEstimateResponseDto,
   type FoodItem,
+  type FoodPresetDto,
+  type FoodPresetsResponseDto,
+  type FoodTranscribeResponseDto,
   type MealType,
 } from "@trailblazer/shared";
-import { eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { foodEntries, nutritionSettings } from "../db/schema";
 import type { AppEnv } from "../env";
 import { getDb } from "../lib/db";
-import { AiNotConfiguredError, estimateFoodWithAi } from "../lib/foodAi";
+import { AiNotConfiguredError, estimateFoodWithAi, transcribeFoodAudioWithAi } from "../lib/foodAi";
 import { parseBody } from "../lib/validate";
 
 export const foodRoutes = new Hono<AppEnv>();
 
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_AUDIO_TYPES = new Set([
+  "audio/webm",
+  "audio/mp4",
+  "audio/mpeg",
+  "audio/ogg",
+  "audio/wav",
+  "audio/x-m4a",
+  "audio/aac",
+]);
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+
+function normalizeAudioMime(rawType: string): string {
+  const base = rawType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return base === "audio/x-m4a" ? "audio/mp4" : base;
+}
+
+function normalizeMealKey(description: string): string {
+  return description.trim().toLowerCase().replace(/\s+/g, " ");
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -229,6 +252,124 @@ foodRoutes.patch("/food/entries/:id", async (c) => {
   return c.json({ entry: toDto(updated) });
 });
 
+/**
+ * Transcribe spoken meal dictation via Gemini audio (fallback for browsers/WebViews without Web Speech API).
+ */
+foodRoutes.post("/food/transcribe", async (c) => {
+  const ct = c.req.header("content-type") ?? "";
+  if (!ct.includes("multipart/form-data")) {
+    return c.json({ error: "Expected multipart/form-data with an audio file." }, 400);
+  }
+  const form = await c.req.formData();
+  const audio = form.get("audio");
+  if (!audio || typeof audio === "string") {
+    return c.json({ error: "Missing audio file." }, 400);
+  }
+  const file = audio as File;
+  const mimeType = normalizeAudioMime(file.type || "audio/webm");
+  if (!ALLOWED_AUDIO_TYPES.has(mimeType)) {
+    return c.json({ error: "Unsupported audio type." }, 400);
+  }
+  if (file.size === 0) {
+    return c.json({ error: "Audio clip is empty." }, 400);
+  }
+  if (file.size > MAX_AUDIO_BYTES) {
+    return c.json({ error: "Audio clip too large (max 10 MB)." }, 400);
+  }
+
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  try {
+    const result = await transcribeFoodAudioWithAi(c.env, {
+      audioBase64: bytesToBase64(bytes),
+      mimeType,
+    });
+    return c.json({
+      transcript: result.transcript,
+      provider: result.provider,
+      model: result.model,
+    } satisfies FoodTranscribeResponseDto);
+  } catch (err) {
+    if (err instanceof AiNotConfiguredError) {
+      return c.json({ error: err.message }, 503);
+    }
+    return c.json({ error: err instanceof Error ? err.message : "Audio transcription failed" }, 502);
+  }
+});
+
+/**
+ * Return deduplicated past meals ranked by frequency & recency for 1-tap re-logging.
+ */
+foodRoutes.get("/food/presets", async (c) => {
+  const mealParam = c.req.query("meal");
+  const mealFilter: MealType | null =
+    mealParam && (MEAL_TYPES as readonly string[]).includes(mealParam) ? (mealParam as MealType) : null;
+  const q = (c.req.query("q") ?? "").trim().toLowerCase();
+  const rawLimit = Number(c.req.query("limit"));
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50, Math.round(rawLimit)) : 20;
+
+  const rows = await getDb(c.env.DB)
+    .select()
+    .from(foodEntries)
+    .orderBy(desc(foodEntries.eatenAt), desc(foodEntries.id))
+    .limit(500);
+
+  const grouped = new Map<string, FoodPresetDto>();
+  for (const row of rows) {
+    const key = normalizeMealKey(row.description);
+    if (!key) continue;
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      grouped.set(key, {
+        key,
+        description: row.description.trim(),
+        meal: (row.meal as MealType | null) ?? null,
+        photoKey: row.photoKey ?? null,
+        items: Array.isArray(row.items) ? (row.items as FoodItem[]) : [],
+        kcal: row.kcal,
+        kcalMin: row.kcalMin ?? null,
+        kcalMax: row.kcalMax ?? null,
+        proteinG: row.proteinG,
+        carbsG: row.carbsG,
+        fatG: row.fatG,
+        count: 1,
+        lastEatenAt: row.eatenAt,
+      });
+    }
+  }
+
+  let presets = Array.from(grouped.values());
+  if (q) {
+    presets = presets.filter(
+      (p) =>
+        p.key.includes(q) ||
+        p.items.some((i) => i.name.toLowerCase().includes(q)),
+    );
+  }
+
+  const nowMs = Date.now();
+  const score = (p: FoodPresetDto): number => {
+    const eatenMs = Date.parse(p.lastEatenAt);
+    const ageDays = Number.isFinite(eatenMs) ? Math.max(0, (nowMs - eatenMs) / 86_400_000) : 30;
+    const recencyBonus = Math.max(0, 14 - ageDays) * 0.5;
+    return p.count * 10 + recencyBonus;
+  };
+
+  presets.sort((a, b) => {
+    if (mealFilter) {
+      const aMatch = a.meal === mealFilter ? 1 : 0;
+      const bMatch = b.meal === mealFilter ? 1 : 0;
+      if (aMatch !== bMatch) return bMatch - aMatch;
+    }
+    const diff = score(b) - score(a);
+    if (diff !== 0) return diff;
+    return b.lastEatenAt.localeCompare(a.lastEatenAt);
+  });
+
+  return c.json({ presets: presets.slice(0, limit) } satisfies FoodPresetsResponseDto);
+});
+
 foodRoutes.delete("/food/entries/:id", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id) || id <= 0) return c.json({ error: "Invalid entry id" }, 400);
@@ -239,7 +380,14 @@ foodRoutes.delete("/food/entries/:id", async (c) => {
 
   await db.delete(foodEntries).where(eq(foodEntries.id, id));
   if (existing.photoKey?.startsWith("food/")) {
-    await c.env.UPLOADS.delete(existing.photoKey).catch(() => {});
+    const remaining = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(foodEntries)
+      .where(eq(foodEntries.photoKey, existing.photoKey))
+      .get();
+    if ((remaining?.count ?? 0) === 0) {
+      await c.env.UPLOADS.delete(existing.photoKey).catch(() => {});
+    }
   }
   return c.json({ ok: true });
 });

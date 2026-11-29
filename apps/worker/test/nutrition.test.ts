@@ -1,8 +1,8 @@
 import { env } from "cloudflare:workers";
-import type { NutritionDayDto } from "@trailblazer/shared";
+import type { FoodPresetsResponseDto, NutritionDayDto } from "@trailblazer/shared";
 import { describe, expect, it } from "vitest";
 import { app } from "../src/index";
-import { estimateFoodWithAi } from "../src/lib/foodAi";
+import { AiNotConfiguredError, estimateFoodWithAi, transcribeFoodAudioWithAi } from "../src/lib/foodAi";
 
 const devEnv = { ...env, DEV_BYPASS_AUTH: "true" };
 const call = (path: string, init?: RequestInit) =>
@@ -149,5 +149,140 @@ describe("nutrition & food routes", () => {
     expect(wideRes.estimate.kcalDelta).toBe(300);
     expect(wideRes.estimate.needsClarification).toBe(true);
     expect(wideRes.estimate.followUpQuestions).toHaveLength(2);
+  });
+
+  it("returns deduplicated past meal presets ranked by frequency, recency, meal slot, and search", async () => {
+    // Log oatmeal breakfast twice (with slightly different whitespace/case) and lunch once
+    const entries = [
+      {
+        eatenAt: "2026-11-20T08:00:00.000Z",
+        meal: "breakfast",
+        description: "Oatmeal with soy milk and protein",
+        items: [{ name: "Oatmeal", grams: 100, kcal: 370, proteinG: 13, carbsG: 66, fatG: 7 }],
+        kcal: 620,
+        proteinG: 40,
+        carbsG: 78,
+        fatG: 13,
+      },
+      {
+        eatenAt: "2026-11-22T08:15:00.000Z",
+        meal: "breakfast",
+        description: "  oatmeal with   soy milk and protein ",
+        items: [{ name: "Oatmeal", grams: 100, kcal: 370, proteinG: 13, carbsG: 66, fatG: 7 }],
+        kcal: 650,
+        proteinG: 42,
+        carbsG: 80,
+        fatG: 14,
+      },
+      {
+        eatenAt: "2026-11-23T12:30:00.000Z",
+        meal: "lunch",
+        description: "Grilled chicken quinoa bowl",
+        items: [{ name: "Chicken breast", grams: 180, kcal: 300, proteinG: 55, carbsG: 0, fatG: 6 }],
+        kcal: 710,
+        proteinG: 60,
+        carbsG: 68,
+        fatG: 18,
+      },
+    ];
+
+    for (const payload of entries) {
+      const r = await call("/food/entries", { method: "POST", body: JSON.stringify(payload) });
+      expect(r.status).toBe(201);
+    }
+
+    // Default ranking: repeated breakfast (count 2, latest kcal 650) comes before 1-off lunch
+    const res = await call("/food/presets");
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as FoodPresetsResponseDto;
+    expect(data.presets.length).toBeGreaterThanOrEqual(2);
+    expect(data.presets[0]?.description).toBe("oatmeal with   soy milk and protein");
+    expect(data.presets[0]?.count).toBe(2);
+    expect(data.presets[0]?.kcal).toBe(650);
+
+    // Meal filter prioritizes matching slot first
+    const lunchRes = await call("/food/presets?meal=lunch");
+    expect(lunchRes.status).toBe(200);
+    const lunchData = (await lunchRes.json()) as FoodPresetsResponseDto;
+    expect(lunchData.presets[0]?.description).toBe("Grilled chicken quinoa bowl");
+
+    // Search filter matches description or item name
+    const searchRes = await call("/food/presets?q=chicken");
+    expect(searchRes.status).toBe(200);
+    const searchData = (await searchRes.json()) as FoodPresetsResponseDto;
+    expect(searchData.presets).toHaveLength(1);
+    expect(searchData.presets[0]?.description).toBe("Grilled chicken quinoa bowl");
+  });
+
+  it("keeps shared R2 food photo until the last referencing entry is deleted", async () => {
+    const photoKey = "food/2026-11-24/shared-meal.jpg";
+    await env.UPLOADS.put(photoKey, new Uint8Array([1, 2, 3]), {
+      httpMetadata: { contentType: "image/jpeg" },
+    });
+
+    const r1 = await call("/food/entries", {
+      method: "POST",
+      body: JSON.stringify({
+        eatenAt: "2026-11-24T08:00:00.000Z",
+        meal: "breakfast",
+        description: "Shared photo meal",
+        photoKey,
+        kcal: 500,
+        proteinG: 30,
+        carbsG: 50,
+        fatG: 15,
+      }),
+    });
+    const r2 = await call("/food/entries", {
+      method: "POST",
+      body: JSON.stringify({
+        eatenAt: "2026-11-25T08:00:00.000Z",
+        meal: "breakfast",
+        description: "Shared photo meal",
+        photoKey,
+        kcal: 500,
+        proteinG: 30,
+        carbsG: 50,
+        fatG: 15,
+      }),
+    });
+    const e1 = ((await r1.json()) as { entry: { id: number } }).entry;
+    const e2 = ((await r2.json()) as { entry: { id: number } }).entry;
+
+    // Deleting the first entry must keep the R2 photo for the second entry
+    expect((await call(`/food/entries/${e1.id}`, { method: "DELETE" })).status).toBe(200);
+    expect(await env.UPLOADS.get(photoKey)).not.toBeNull();
+
+    // Deleting the last referencing entry cleans up the R2 object
+    expect((await call(`/food/entries/${e2.id}`, { method: "DELETE" })).status).toBe(200);
+    expect(await env.UPLOADS.get(photoKey)).toBeNull();
+  });
+
+  it("transcribes spoken meal audio via Gemini and rejects missing API key", async () => {
+    await expect(
+      transcribeFoodAudioWithAi({}, { audioBase64: "AAAA", mimeType: "audio/webm" }),
+    ).rejects.toBeInstanceOf(AiNotConfiguredError);
+
+    const mockAudioFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: "  Two eggs on sourdough toast with half an avocado  " }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    const res = await transcribeFoodAudioWithAi(
+      { GEMINI_API_KEY: "test-key", GEMINI_MODEL: "gemini-2.5-flash" },
+      { audioBase64: "AAAA", mimeType: "audio/webm" },
+      mockAudioFetch,
+    );
+    expect(res.provider).toBe("gemini");
+    expect(res.transcript).toBe("Two eggs on sourdough toast with half an avocado");
   });
 });
