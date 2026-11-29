@@ -1,9 +1,15 @@
 import type { MealType } from "@trailblazer/shared";
 import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { CalorieGauge } from "../components/CalorieGauge";
 import { Badge, Button, Card } from "../components/ui";
 import { api } from "../lib/api";
+import {
+  maybeNotifyCalorieLimit,
+  notificationPermission,
+  requestNotificationPermission,
+} from "../lib/notifications";
 import { localIsoDate, useNutritionDay } from "../lib/nutrition";
 
 const MEAL_LABELS: Record<MealType, string> = {
@@ -19,6 +25,21 @@ export function TodayPage() {
   const me = useQuery({ queryKey: ["me"], queryFn: () => api<{ email: string }>("/me") });
   const dayQuery = useNutritionDay(today);
   const day = dayQuery.data;
+  const [notifPerm, setNotifPerm] = useState<"granted" | "denied" | "prompt" | "unsupported">("granted");
+
+  useEffect(() => {
+    notificationPermission().then(setNotifPerm);
+  }, []);
+
+  useEffect(() => {
+    if (!day) return;
+    void maybeNotifyCalorieLimit({
+      date: day.date,
+      remainingKcal: day.remainingKcal,
+      alertTriggered: day.alertTriggered,
+      enabled: day.settings.calorieAlertEnabled,
+    });
+  }, [day]);
 
   const usedPct =
     day && day.targets.adjustedKcal > 0
@@ -73,6 +94,24 @@ export function TodayPage() {
               <div className="rounded-xl bg-black/[0.03] px-3 py-2 text-xs dark:bg-white/[0.04]">
                 <span className="font-semibold">{day.recommendations[0].title}: </span>
                 <span className="text-rock">{day.recommendations[0].body}</span>
+              </div>
+            )}
+
+            {day.settings.calorieAlertEnabled && notifPerm === "prompt" && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-pine/20 bg-pine/[0.05] px-3 py-2 text-xs dark:border-emerald-400/20 dark:bg-emerald-400/[0.06]">
+                <span className="text-neutral-800 dark:text-neutral-200">
+                  Allow alerts when you get close to your daily calorie target?
+                </span>
+                <Button
+                  variant="secondary"
+                  className="min-h-8 shrink-0 px-2.5 text-xs"
+                  onClick={async () => {
+                    const ok = await requestNotificationPermission();
+                    setNotifPerm(ok ? "granted" : "denied");
+                  }}
+                >
+                  Allow
+                </Button>
               </div>
             )}
           </Card>

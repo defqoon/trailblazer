@@ -4,11 +4,19 @@ import type { NutritionSettings } from "@trailblazer/shared";
 interface LocalNotificationsPlugin {
   checkPermissions(): Promise<{ display: string }>;
   requestPermissions(): Promise<{ display: string }>;
+  createChannel?(channel: {
+    id: string;
+    name: string;
+    description?: string;
+    importance?: number;
+    visibility?: number;
+  }): Promise<void>;
   schedule(opts: {
     notifications: Array<{
       id: number;
       title: string;
       body: string;
+      channelId?: string;
       schedule?: { at?: Date; on?: { weekday: number; hour: number; minute: number }; repeats?: boolean };
     }>;
   }): Promise<void>;
@@ -17,13 +25,71 @@ interface LocalNotificationsPlugin {
 
 const CALORIE_ALERT_ID = 4101;
 const WEIGH_IN_REMINDER_ID = 4102;
+const TEST_NOTIFICATION_ID = 4103;
+const CALORIE_CHANNEL_ID = "calorie-alerts";
 const ALERT_SENT_PREFIX = "trailblazer.calorieAlert.";
+let channelReady = false;
 
 function plugin(): LocalNotificationsPlugin | null {
   if (!Capacitor.isNativePlatform()) return null;
   const plugins = (window as unknown as { Capacitor?: { Plugins?: { LocalNotifications?: LocalNotificationsPlugin } } })
     .Capacitor?.Plugins;
   return plugins?.LocalNotifications ?? null;
+}
+
+async function ensureAndroidChannel(p: LocalNotificationsPlugin): Promise<void> {
+  if (channelReady || typeof p.createChannel !== "function") return;
+  try {
+    await p.createChannel({
+      id: CALORIE_CHANNEL_ID,
+      name: "Calorie Alerts",
+      description: "Alerts when approaching or reaching your daily calorie target",
+      importance: 4, // IMPORTANCE_HIGH for heads-up banner
+      visibility: 1, // VISIBILITY_PUBLIC
+    });
+    channelReady = true;
+  } catch {
+    /* ignore on platforms without channels */
+  }
+}
+
+async function deliverNotification(id: number, title: string, body: string): Promise<boolean> {
+  const p = plugin();
+  if (p) {
+    try {
+      const perm = await p.checkPermissions();
+      if (perm.display !== "granted") return false;
+      await ensureAndroidChannel(p);
+      // Omit `schedule` so Capacitor delivers immediately via NotificationManager without AlarmManager.
+      await p.schedule({
+        notifications: [{ id, title, body, channelId: CALORIE_CHANNEL_ID }],
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+    try {
+      if ("serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        if (typeof reg.showNotification === "function") {
+          await reg.showNotification(title, { body, tag: `trailblazer-${id}` });
+          return true;
+        }
+      }
+    } catch {
+      /* fall through to direct Notification constructor */
+    }
+    try {
+      new Notification(title, { body });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export async function notificationPermission(): Promise<"granted" | "denied" | "prompt" | "unsupported"> {
@@ -86,29 +152,27 @@ export async function maybeNotifyCalorieLimit(params: {
       ? "You're slightly over today's target — keep evening snacks light and reset tomorrow."
       : "You're close to today's calorie target. Good moment to pause snacking or pick something light.";
 
-  const p = plugin();
-  if (p) {
+  const sent = await deliverNotification(CALORIE_ALERT_ID, title, body);
+  if (sent) {
     try {
-      const perm = await p.checkPermissions();
-      if (perm.display !== "granted") return;
-      await p.schedule({
-        notifications: [{ id: CALORIE_ALERT_ID, title, body, schedule: { at: new Date(Date.now() + 1000) } }],
-      });
       localStorage.setItem(key, "1");
     } catch {
-      /* ignore native scheduling errors */
+      /* ignore storage errors */
     }
-    return;
   }
+}
 
-  if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-    try {
-      new Notification(title, { body });
-      localStorage.setItem(key, "1");
-    } catch {
-      /* ignore */
-    }
+export async function sendTestCalorieNotification(): Promise<boolean> {
+  const perm = await notificationPermission();
+  if (perm !== "granted") {
+    const ok = await requestNotificationPermission();
+    if (!ok) return false;
   }
+  return deliverNotification(
+    TEST_NOTIFICATION_ID,
+    "Calorie alerts are enabled",
+    "Trailblazer will notify you when you get close to your daily calorie target.",
+  );
 }
 
 /**
