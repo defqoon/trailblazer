@@ -1,6 +1,7 @@
 import type { MealType } from "@trailblazer/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
+import { CalorieGauge } from "../components/CalorieGauge";
 import { Badge, Button, Card } from "../components/ui";
 import { api } from "../lib/api";
 import { localIsoDate, useNutritionDay } from "../lib/nutrition";
@@ -40,27 +41,11 @@ export function TodayPage() {
       {day && (
         <>
           <Card className="space-y-3">
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
               <div>
-                <p className="text-xs uppercase tracking-wide text-rock">Calories eaten today</p>
-                <div className="flex flex-wrap items-baseline gap-2">
-                  <p className="text-3xl font-bold tracking-tight text-pine dark:text-emerald-200">
-                    {Math.round(day.totals.kcal)} kcal
-                  </p>
-                  <span className="text-xs text-rock">/ {day.targets.adjustedKcal} kcal</span>
-                </div>
-                <p
-                  className={`mt-0.5 text-xs font-medium ${
-                    day.remainingKcal < 0
-                      ? "text-ember"
-                      : day.alertTriggered
-                        ? "text-amber-600 dark:text-amber-400"
-                        : "text-moss dark:text-emerald-300"
-                  }`}
-                >
-                  {day.remainingKcal >= 0
-                    ? `${Math.round(day.remainingKcal)} kcal left`
-                    : `${Math.abs(Math.round(day.remainingKcal))} kcal over target`}
+                <p className="text-xs uppercase tracking-wide text-rock">Calories today</p>
+                <p className="text-xs text-rock">
+                  {usedPct}% of {day.targets.adjustedKcal} kcal target
                 </p>
               </div>
               <Link to="/food">
@@ -68,18 +53,15 @@ export function TodayPage() {
               </Link>
             </div>
 
-            <div className="h-2.5 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  day.remainingKcal < 0 ? "bg-ember" : day.alertTriggered ? "bg-amber-500" : "bg-pine dark:bg-emerald-400"
-                }`}
-                style={{ width: `${usedPct}%` }}
-              />
-            </div>
+            <CalorieGauge
+              consumedKcal={day.totals.kcal}
+              targetKcal={day.targets.adjustedKcal}
+              alertTriggered={day.alertTriggered}
+            />
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-rock">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/10 pt-2.5 text-xs text-rock dark:border-white/10">
               <span>
-                Goal {day.targets.baseKcal} + Workouts {day.targets.workoutCreditKcal} ({usedPct}%)
+                Goal {day.targets.baseKcal} + Workouts {day.targets.workoutCreditKcal}
               </span>
               <span>
                 P {Math.round(day.totals.proteinG)}/{day.targets.macros.proteinG}g · C {Math.round(day.totals.carbsG)}/
@@ -138,9 +120,9 @@ export function TodayPage() {
                   Step on your Renpho scale or log a quick weigh-in so your weekly trend stays up to date.
                 </p>
               </div>
-              <Link to="/food">
+              <Link to="/profile">
                 <Button variant="secondary" className="min-h-9 shrink-0 px-3 text-xs">
-                  Log
+                  Update
                 </Button>
               </Link>
             </Card>
