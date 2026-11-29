@@ -169,6 +169,7 @@ export const dexaScans = sqliteTable("dexa_scans", {
     .notNull()
     .default("processing"),
   r2Key: text("r2_key").notNull(),
+  sourceUrl: text("source_url"),
   totalFatPct: real("total_fat_pct"),
   fatMassKg: real("fat_mass_kg"),
   leanMassKg: real("lean_mass_kg"),

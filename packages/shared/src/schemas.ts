@@ -327,6 +327,11 @@ export const dexaScanValuesSchema = z.object({
 });
 export type DexaScanValues = z.infer<typeof dexaScanValuesSchema>;
 
+export const bodyspecImportSchema = z.object({
+  url: z.string().trim().min(16, "Paste a BodySpec shared DEXA link").max(500),
+});
+export type BodySpecImport = z.infer<typeof bodyspecImportSchema>;
+
 /** Phone health data (Android Health Connect) pushed by the native app. */
 export const healthSyncSchema = z.object({
   source: z.enum(["health_connect"]),

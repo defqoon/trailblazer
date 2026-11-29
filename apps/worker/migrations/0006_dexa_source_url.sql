@@ -1,0 +1,1 @@
+ALTER TABLE `dexa_scans` ADD `source_url` text;
