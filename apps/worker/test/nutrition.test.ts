@@ -285,4 +285,28 @@ describe("nutrition & food routes", () => {
     expect(res.provider).toBe("gemini");
     expect(res.transcript).toBe("Two eggs on sourdough toast with half an avocado");
   });
+
+  it("returns today's steps without crediting them to the calorie gauge, and respects tzOffsetMin for Strava workouts", async () => {
+    await env.DB.prepare(
+      `INSERT INTO daily_metrics (date, steps, active_kcal, updated_at)
+       VALUES ('2026-11-30', 11250, 950, '2026-11-30T18:00:00.000Z')
+       ON CONFLICT (date) DO UPDATE SET steps = excluded.steps, active_kcal = excluded.active_kcal, updated_at = excluded.updated_at`,
+    ).run();
+
+    // Workout at 00:30 local time in UTC+1 (tzOffsetMin = -60) => 2026-11-29T23:30:00.000Z
+    await env.DB.prepare(
+      `INSERT INTO activities (source, external_id, start_time, sport, name, moving_time_s, elapsed_time_s, distance_m, kcal)
+       VALUES ('strava', 'act-tz-1', '2026-11-29T23:30:00.000Z', 'trail_run', 'Early Ridge Run', 2400, 2500, 7200, 480)`,
+    ).run();
+
+    const dayRes = await call("/nutrition/day?date=2026-11-30&tzOffsetMin=-60");
+    expect(dayRes.status).toBe(200);
+    const day = (await dayRes.json()) as NutritionDayDto;
+    expect(day.steps).toBe(11250);
+    expect(day.stepsUpdatedAt).toBe("2026-11-30T18:00:00.000Z");
+    expect(day.workouts).toHaveLength(1);
+    expect(day.workouts[0]).toMatchObject({ name: "Early Ridge Run", distanceM: 7200, kcal: 480, estimated: false });
+    // Only the Strava workout (480 kcal) counts toward workoutKcal, not daily_metrics.active_kcal (950)
+    expect(day.targets.workoutKcal).toBe(480);
+  });
 });

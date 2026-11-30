@@ -27,9 +27,11 @@ export function shiftIsoDate(date: string, deltaDays: number): string {
 }
 
 export function useNutritionDay(date: string) {
+  const tzOffsetMin = new Date().getTimezoneOffset();
   return useQuery({
     queryKey: ["nutrition", "day", date],
-    queryFn: () => api<NutritionDayDto>(`/nutrition/day?date=${encodeURIComponent(date)}`),
+    queryFn: () =>
+      api<NutritionDayDto>(`/nutrition/day?date=${encodeURIComponent(date)}&tzOffsetMin=${tzOffsetMin}`),
     refetchInterval: (q) =>
       q.state.data?.entries.some((e) => e.status === "estimating") ? 2000 : false,
   });

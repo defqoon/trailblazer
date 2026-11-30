@@ -39,7 +39,12 @@ export function HealthConnectCard() {
       if (!granted.data?.length) await connect();
       return syncHealth();
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: ["hc"] }).then(() => qc.invalidateQueries({ queryKey: ["health"] })),
+    onSettled: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: ["hc"] }),
+        qc.invalidateQueries({ queryKey: ["health"] }),
+        qc.invalidateQueries({ queryKey: ["nutrition"] }),
+      ]),
   });
 
   const connected = (granted.data?.length ?? 0) > 0;

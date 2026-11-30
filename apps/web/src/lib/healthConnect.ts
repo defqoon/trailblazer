@@ -16,7 +16,7 @@ export const READ_TYPES: HealthDataType[] = [
 ];
 
 const LAST_SYNC_KEY = "trailblazer.healthConnect.lastSync";
-const AUTO_SYNC_EVERY_MS = 3 * 60 * 60 * 1000;
+const AUTO_SYNC_EVERY_MS = 15 * 60 * 1000;
 
 export interface SyncResult {
   ok: boolean;

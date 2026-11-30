@@ -30,13 +30,26 @@ export function Layout() {
     navigate("/profile?onboarding=1", { replace: true });
   }, [profile.data, location.pathname, navigate]);
 
-  // In the Android app: quietly sync Health Connect when the app opens (at most every few hours).
+  // In the Android app: quietly sync Health Connect on open and when returning to foreground (at most every 15 min).
   useEffect(() => {
     if (!isNativeApp()) return;
-    import("../lib/healthConnect")
-      .then((m) => m.autoSync())
-      .then((r) => r && qc.invalidateQueries({ queryKey: ["health"] }))
-      .catch((e) => console.warn("Health Connect auto-sync failed", e));
+    const run = () => {
+      import("../lib/healthConnect")
+        .then((m) => m.autoSync())
+        .then((r) => {
+          if (r) {
+            qc.invalidateQueries({ queryKey: ["health"] });
+            qc.invalidateQueries({ queryKey: ["nutrition"] });
+          }
+        })
+        .catch((e) => console.warn("Health Connect auto-sync failed", e));
+    };
+    run();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") run();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [qc]);
 
   return (
