@@ -44,6 +44,16 @@ function nextIsoDate(date: string): string {
   return d.toISOString().slice(0, 10);
 }
 
+function localDayWindowUtc(date: string, tzOffsetMin: number): { startIso: string; endIso: string } {
+  const clamped = Number.isFinite(tzOffsetMin) ? Math.max(-840, Math.min(840, Math.round(tzOffsetMin))) : 0;
+  const startMs = Date.parse(`${date}T00:00:00.000Z`) + clamped * 60_000;
+  const endMs = Date.parse(`${nextIsoDate(date)}T00:00:00.000Z`) + clamped * 60_000;
+  return {
+    startIso: new Date(startMs).toISOString(),
+    endIso: new Date(endMs).toISOString(),
+  };
+}
+
 async function loadSettings(d1: D1Database): Promise<NutritionSettings> {
   const row = await getDb(d1).select().from(nutritionSettings).where(eq(nutritionSettings.id, 1)).get();
   if (!row) return DEFAULT_NUTRITION_SETTINGS;
@@ -72,8 +82,9 @@ nutritionRoutes.put("/nutrition/settings", async (c) => {
 nutritionRoutes.get("/nutrition/day", async (c) => {
   const dateParam = c.req.query("date");
   const date = dateParam && ISO_DATE_RE.test(dateParam) ? dateParam : new Date().toISOString().slice(0, 10);
-  const startIso = `${date}T00:00:00.000Z`;
-  const endIso = `${nextIsoDate(date)}T00:00:00.000Z`;
+  const rawTz = c.req.query("tzOffsetMin");
+  const tzOffsetMin = rawTz != null && rawTz !== "" ? Number(rawTz) : 0;
+  const { startIso, endIso } = localDayWindowUtc(date, tzOffsetMin);
   const weightSinceIso = new Date(Date.now() - 45 * 86_400_000).toISOString();
 
   const db = getDb(c.env.DB);
@@ -150,15 +161,14 @@ nutritionRoutes.get("/nutrition/day", async (c) => {
       name: a.name || a.sport,
       sport: a.sport,
       movingTimeS: a.movingTimeS,
+      distanceM: a.distanceM ?? 0,
       kcal,
       estimated,
     };
   });
 
-  const activitiesKcal = workouts.reduce((s, w) => s + w.kcal, 0);
-  const metricActiveKcal = todayMetric?.activeKcal ? Math.round(todayMetric.activeKcal) : 0;
-  // Avoid double-counting if both Strava activities and Health Connect activeKcal are present
-  const workoutKcal = Math.max(activitiesKcal, metricActiveKcal);
+  // Credit only synced workouts (e.g. Strava) to the daily calorie budget; daily steps remain a separate visual goal.
+  const workoutKcal = workouts.reduce((s, w) => s + w.kcal, 0);
 
   const targets = computeDailyTargets({
     settings,
@@ -222,6 +232,9 @@ nutritionRoutes.get("/nutrition/day", async (c) => {
     totals,
     remainingKcal,
     alertTriggered,
+    steps: todayMetric?.steps ?? null,
+    stepsUpdatedAt: todayMetric?.updatedAt ?? null,
+    restingHr: todayMetric?.restingHr ?? null,
     workouts,
     plannedToday: todayPlanned.map((w) => ({
       id: w.id,

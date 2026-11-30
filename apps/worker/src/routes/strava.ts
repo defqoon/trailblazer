@@ -5,12 +5,14 @@ import {
   deauthorize,
   exchangeCode,
   listActivities,
+  loadStravaStatusRow,
   loadTokens,
   saveTokens,
   storeActivities,
   STRAVA_AUTHORIZE_URL,
   stravaConfigured,
   summarizeActivities,
+  syncRecentStravaActivities,
 } from "../integrations/strava";
 
 export const stravaRoutes = new Hono<AppEnv>();
@@ -25,12 +27,15 @@ const withParam = (path: string, key: string, value: string) => `${path}${path.i
 
 stravaRoutes.get("/strava/status", async (c) => {
   const configured = stravaConfigured(c.env);
-  const tokens = configured ? await loadTokens(c.env).catch(() => null) : null;
+  const row = configured ? await loadStravaStatusRow(c.env).catch(() => null) : null;
+  const tokens = row?.tokens ?? null;
   return c.json({
     configured,
     connected: Boolean(tokens),
     athlete: tokens ? { firstname: tokens.athlete.firstname ?? null } : null,
     scopeOk: tokens ? tokens.scope.includes("activity:read") : null,
+    lastSyncAt: row?.lastSyncAt ?? null,
+    callbackDomain: new URL(c.req.url).hostname,
   });
 });
 
@@ -79,7 +84,22 @@ stravaRoutes.get("/strava/callback", async (c) => {
 
   const tokens = await exchangeCode(c.env, code, scope);
   await saveTokens(c.env, tokens);
+  try {
+    c.executionCtx.waitUntil(syncRecentStravaActivities(c.env, 14).catch((e) => console.warn("Initial Strava sync failed", e)));
+  } catch {
+    void syncRecentStravaActivities(c.env, 14).catch((e) => console.warn("Initial Strava sync failed", e));
+  }
   return c.redirect(withParam(ret, "strava", "connected"), 302);
+});
+
+stravaRoutes.post("/strava/sync", async (c) => {
+  if (!(await loadTokens(c.env))) return c.json({ error: "Strava is not connected" }, 409);
+  try {
+    const res = await syncRecentStravaActivities(c.env, 14);
+    return c.json({ ok: true, ...res });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : "Strava sync failed" }, 502);
+  }
 });
 
 stravaRoutes.post("/strava/disconnect", async (c) => {

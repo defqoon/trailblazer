@@ -17,6 +17,9 @@ through a reviewed pull request.
 4. **Never merge a PR yourself** unless the user explicitly asks you to merge that PR.
 5. Never rewrite history on a branch that has an open PR someone else may have pulled. Prefer new commits over
    `--force` pushes; if a force push is truly needed, use `--force-with-lease`.
+6. **Always verify a PR is still open before committing or pushing to an existing feature branch**
+   (`gh pr list --head <branch> --state open`). If no open PR exists (e.g. it was already merged or closed),
+   fetch `origin/main`, create a fresh branch from `origin/main`, and open a new PR.
 
 ## 1. Start: get onto the right branch
 

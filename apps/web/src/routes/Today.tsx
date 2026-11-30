@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { CalorieGauge } from "../components/CalorieGauge";
+import { StepsCard } from "../components/StepsCard";
 import { Badge, Button, Card } from "../components/ui";
 import { api } from "../lib/api";
 import {
@@ -11,6 +12,7 @@ import {
   requestNotificationPermission,
 } from "../lib/notifications";
 import { localIsoDate, useNutritionDay } from "../lib/nutrition";
+import { useStravaStatus, useSyncStrava } from "../lib/strava";
 
 const MEAL_LABELS: Record<MealType, string> = {
   breakfast: "Breakfast",
@@ -20,11 +22,33 @@ const MEAL_LABELS: Record<MealType, string> = {
   during_activity: "Fueling",
 };
 
+function sportIcon(sport: string): string {
+  const s = sport.toLowerCase();
+  if (s.includes("run") || s.includes("trail")) return "🏃";
+  if (s.includes("cycl") || s.includes("bike") || s.includes("mtb") || s.includes("ride")) return "🚴";
+  if (s.includes("hike") || s.includes("walk")) return "🥾";
+  if (s.includes("swim")) return "🏊";
+  if (s.includes("strength") || s.includes("weight")) return "🏋️";
+  if (s.includes("climb")) return "🧗";
+  if (s.includes("ski")) return "⛷️";
+  return "⚡";
+}
+
+function fmtDuration(seconds: number): string {
+  const mins = Math.round(seconds / 60);
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
 export function TodayPage() {
   const today = localIsoDate();
   const me = useQuery({ queryKey: ["me"], queryFn: () => api<{ email: string }>("/me") });
   const dayQuery = useNutritionDay(today);
   const aiUsage = useQuery({ queryKey: ["ai", "usage"], queryFn: () => api<AiUsageDto>("/ai/usage") });
+  const stravaStatus = useStravaStatus();
+  const syncStrava = useSyncStrava();
   const day = dayQuery.data;
   const [notifPerm, setNotifPerm] = useState<"granted" | "denied" | "prompt" | "unsupported">("granted");
 
@@ -115,6 +139,81 @@ export function TodayPage() {
                 </Button>
               </div>
             )}
+          </Card>
+
+          <StepsCard
+            steps={day.steps}
+            goal={day.settings.dailyStepGoal}
+            restingHr={day.restingHr}
+            updatedAt={day.stepsUpdatedAt}
+          />
+
+          {/* Today's synced workouts */}
+          <Card className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold">
+                  Today's workouts {day.workouts.length > 0 ? `(${day.workouts.length})` : ""}
+                </h2>
+                {day.targets.workoutCreditKcal > 0 && (
+                  <Badge tone="accent">+{day.targets.workoutCreditKcal} kcal</Badge>
+                )}
+              </div>
+              {stravaStatus.data?.connected ? (
+                <Button
+                  variant="ghost"
+                  className="min-h-8 px-2.5 text-xs"
+                  disabled={syncStrava.isPending}
+                  onClick={() => syncStrava.mutate()}
+                >
+                  {syncStrava.isPending ? "Syncing…" : "↻ Sync"}
+                </Button>
+              ) : (
+                <Link to="/settings" className="text-xs font-medium text-pine hover:underline dark:text-emerald-300">
+                  Connect Strava →
+                </Link>
+              )}
+            </div>
+
+            {day.workouts.length === 0 ? (
+              <p className="text-xs text-rock">
+                {stravaStatus.data?.connected
+                  ? "No Strava workouts synced today yet. Tap Sync after finishing an activity."
+                  : "Connect Strava in Settings so your workouts show up here and update your daily calorie target."}
+              </p>
+            ) : (
+              <>
+                <ul className="divide-y divide-black/10 dark:divide-white/10">
+                  {day.workouts.map((w) => (
+                    <li key={w.id} className="flex items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="text-base leading-none" aria-hidden>
+                          {sportIcon(w.sport)}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                            {w.name}
+                          </p>
+                          <p className="text-[11px] text-rock">
+                            {fmtDuration(w.movingTimeS)}
+                            {w.distanceM >= 100 ? ` · ${(w.distanceM / 1000).toFixed(1)} km` : ""}
+                            {w.source === "strava" ? " · Strava" : ""}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-xs font-semibold">
+                        {w.estimated ? `~${w.kcal}` : w.kcal} kcal
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="border-t border-black/10 pt-2 text-[11px] text-rock dark:border-white/10">
+                  {day.targets.workoutKcal} kcal burned → +{day.targets.workoutCreditKcal} kcal added to today's budget ({day.settings.workoutEatBackPct}%)
+                </p>
+              </>
+            )}
+
+            {syncStrava.isError && <p className="text-xs text-ember">Strava sync failed: {syncStrava.error.message}</p>}
           </Card>
 
           {/* Today's logged meals summary */}

@@ -19,7 +19,7 @@ export interface StravaTokens {
   scope: string;
 }
 
-/** Subset of Strava's SummaryActivity that we use. */
+/** Subset of Strava's SummaryActivity / DetailedActivity that we use. */
 export interface StravaActivity {
   id: number;
   name: string;
@@ -32,6 +32,8 @@ export interface StravaActivity {
   average_heartrate?: number;
   max_heartrate?: number;
   kilojoules?: number;
+  /** Present on DetailedActivity (GET /activities/{id}); omitted on list endpoint. */
+  calories?: number;
   map?: { summary_polyline?: string | null };
 }
 
@@ -50,6 +52,13 @@ export async function loadTokens(env: Env): Promise<StravaTokens | null> {
   const row = await getDb(env.DB).select().from(integrationTokens).where(eq(integrationTokens.provider, "strava")).get();
   if (!row) return null;
   return decryptJson<StravaTokens>(env.TOKEN_ENC_KEY, row.ciphertext, row.iv);
+}
+
+export async function loadStravaStatusRow(env: Env): Promise<{ tokens: StravaTokens; lastSyncAt: string | null } | null> {
+  const row = await getDb(env.DB).select().from(integrationTokens).where(eq(integrationTokens.provider, "strava")).get();
+  if (!row) return null;
+  const tokens = await decryptJson<StravaTokens>(env.TOKEN_ENC_KEY, row.ciphertext, row.iv);
+  return { tokens, lastSyncAt: row.lastSyncAt ?? null };
 }
 
 export async function deleteTokens(env: Env) {
@@ -98,12 +107,17 @@ export async function deauthorize(env: Env) {
 }
 
 /** All activities after `afterEpoch` (seconds), newest pages first, capped at `maxPages` × 200. */
-export async function listActivities(env: Env, afterEpoch: number, maxPages = 5): Promise<StravaActivity[]> {
+export async function listActivities(
+  env: Env,
+  afterEpoch: number,
+  maxPages = 5,
+  fetchFn: typeof fetch = fetch,
+): Promise<StravaActivity[]> {
   const token = await getAccessToken(env);
   if (!token) throw new Error("Strava is not connected");
   const out: StravaActivity[] = [];
   for (let page = 1; page <= maxPages; page++) {
-    const res = await fetch(`${API}/athlete/activities?after=${afterEpoch}&per_page=200&page=${page}`, {
+    const res = await fetchFn(`${API}/athlete/activities?after=${afterEpoch}&per_page=200&page=${page}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.status === 429) throw new Error("Strava rate limit reached. Try again in 15 minutes.");
@@ -113,6 +127,19 @@ export async function listActivities(env: Env, afterEpoch: number, maxPages = 5)
     if (batch.length < 200) break;
   }
   return out;
+}
+
+/** Fetch DetailedActivity (includes exact `calories` missing from the list endpoint). */
+export async function getActivityDetail(
+  token: string,
+  activityId: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<StravaActivity | null> {
+  const res = await fetchFn(`${API}/activities/${activityId}?include_all_efforts=false`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as StravaActivity;
 }
 
 /** Upsert activities into D1 with a single statement. */
@@ -129,7 +156,12 @@ export async function storeActivities(env: Env, activities: StravaActivity[]) {
     elevationGainM: a.total_elevation_gain,
     avgHr: a.average_heartrate ?? null,
     maxHr: a.max_heartrate ?? null,
-    kcal: a.kilojoules ? Math.round(a.kilojoules / 4.184 / 0.24) : null, // ~24% gross efficiency
+    kcal:
+      a.calories && a.calories > 0
+        ? Math.round(a.calories)
+        : a.kilojoules
+          ? Math.round(a.kilojoules / 4.184 / 0.24) // ~24% gross efficiency
+          : null,
     polyline: a.map?.summary_polyline ?? null,
   }));
   await env.DB.prepare(
@@ -142,10 +174,65 @@ export async function storeActivities(env: Env, activities: StravaActivity[]) {
      ON CONFLICT (source, external_id) DO UPDATE SET
        start_time = excluded.start_time, sport = excluded.sport, name = excluded.name, moving_time_s = excluded.moving_time_s,
        elapsed_time_s = excluded.elapsed_time_s, distance_m = excluded.distance_m, elevation_gain_m = excluded.elevation_gain_m,
-       avg_hr = excluded.avg_hr, max_hr = excluded.max_hr, kcal = excluded.kcal, polyline = excluded.polyline`,
+       avg_hr = excluded.avg_hr, max_hr = excluded.max_hr, kcal = COALESCE(excluded.kcal, activities.kcal), polyline = excluded.polyline`,
   )
     .bind(JSON.stringify(rows))
     .run();
+}
+
+/**
+ * Pull recent Strava activities, enrich recent ones missing calories via GET /activities/{id}
+ * (capped at 10 detail requests per sync to stay well under Strava's rate limit), and store in D1.
+ */
+export async function syncRecentStravaActivities(
+  env: Env,
+  lookbackDays = 14,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ synced: number; syncedAt: string }> {
+  const token = await getAccessToken(env);
+  if (!token) throw new Error("Strava is not connected");
+
+  const after = Math.floor(Date.now() / 1000) - lookbackDays * 86_400;
+  const list = await listActivities(env, after, 5, fetchFn);
+
+  // Check which activities already have kcal stored in D1 so we don't re-fetch their details.
+  const detailCutoffMs = Date.now() - 7 * 86_400_000;
+  const candidates = list
+    .filter(
+      (a) =>
+        !(a.calories && a.calories > 0) &&
+        !(a.kilojoules && a.kilojoules > 0) &&
+        Date.parse(a.start_date) >= detailCutoffMs,
+    )
+    .sort((a, b) => Date.parse(b.start_date) - Date.parse(a.start_date));
+
+  if (candidates.length > 0) {
+    const existing = await env.DB.prepare(
+      `SELECT external_id AS externalId FROM activities WHERE source = 'strava' AND kcal IS NOT NULL AND kcal > 0`,
+    ).all<{ externalId: string }>();
+    const hasKcal = new Set((existing.results ?? []).map((r) => r.externalId));
+
+    const toFetch = candidates.filter((a) => !hasKcal.has(String(a.id))).slice(0, 10);
+    for (const item of toFetch) {
+      try {
+        const detail = await getActivityDetail(token, item.id, fetchFn);
+        if (detail?.calories && detail.calories > 0) {
+          item.calories = detail.calories;
+        }
+      } catch {
+        /* best effort; calorie estimate fallback still works */
+      }
+    }
+  }
+
+  await storeActivities(env, list);
+  const syncedAt = new Date().toISOString();
+  await getDb(env.DB)
+    .update(integrationTokens)
+    .set({ lastSyncAt: syncedAt, lastError: null, status: "ok", updatedAt: syncedAt })
+    .where(eq(integrationTokens.provider, "strava"));
+
+  return { synced: list.length, syncedAt };
 }
 
 export interface TrainingSummary {

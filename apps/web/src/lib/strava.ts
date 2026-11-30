@@ -1,11 +1,13 @@
 import type { Sport } from "@trailblazer/shared";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 
 export interface StravaStatus {
   configured: boolean;
   connected: boolean;
   athlete: { firstname: string | null } | null;
+  lastSyncAt: string | null;
+  callbackDomain?: string;
 }
 
 export interface TrainingSummary {
@@ -37,3 +39,14 @@ export const connectStrava = (returnPath: string) => {
 
 export const useDisconnectStrava = (onDone: () => void) =>
   useMutation({ mutationFn: () => api("/strava/disconnect", { method: "POST" }), onSuccess: onDone });
+
+export const useSyncStrava = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<{ ok: boolean; synced: number; syncedAt: string }>("/strava/sync", { method: "POST" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["strava"] });
+      qc.invalidateQueries({ queryKey: ["nutrition"] });
+    },
+  });
+};

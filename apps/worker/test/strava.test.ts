@@ -1,7 +1,13 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { app } from "../src/index";
-import { summarizeActivities, type StravaActivity } from "../src/integrations/strava";
+import {
+  saveTokens,
+  storeActivities,
+  summarizeActivities,
+  syncRecentStravaActivities,
+  type StravaActivity,
+} from "../src/integrations/strava";
 import { safeReturnPath } from "../src/routes/strava";
 
 const devEnv = { ...env, DEV_BYPASS_AUTH: "true", STRAVA_CLIENT_ID: "123", STRAVA_CLIENT_SECRET: "secret" };
@@ -66,5 +72,71 @@ describe("Strava OAuth routes", () => {
     expect(safeReturnPath("//evil.com")).toBe("/settings");
     expect(safeReturnPath("https://evil.com")).toBe("/settings");
     expect(safeReturnPath("/\\evil.com")).toBe("/settings");
+  });
+
+  it("syncs recent Strava activities, fetches exact detail calories, and preserves them on subsequent list upserts", async () => {
+    const keyBytes = new Uint8Array(32).fill(7);
+    const encKey = btoa(String.fromCharCode(...keyBytes));
+    const syncEnv = { ...devEnv, TOKEN_ENC_KEY: encKey };
+
+    await saveTokens(syncEnv, {
+      accessToken: "test-access",
+      refreshToken: "test-refresh",
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      athlete: { id: 42, firstname: "Thomas" },
+      scope: "read,activity:read_all",
+    });
+
+    const nowIso = new Date().toISOString();
+    const listItem: StravaActivity = {
+      id: 999001,
+      name: "Lunch Trail Run",
+      sport_type: "TrailRun",
+      start_date: nowIso,
+      moving_time: 2700,
+      elapsed_time: 2800,
+      distance: 8400,
+      total_elevation_gain: 240,
+    };
+
+    let detailCalls = 0;
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/athlete/activities")) {
+        return new Response(JSON.stringify([listItem]), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.includes("/activities/999001")) {
+        detailCalls += 1;
+        return new Response(JSON.stringify({ ...listItem, calories: 612 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const res = await syncRecentStravaActivities(syncEnv, 14, mockFetch);
+    expect(res.synced).toBe(1);
+    expect(detailCalls).toBe(1);
+
+    const stored = await env.DB.prepare(
+      `SELECT name, distance_m AS distanceM, kcal FROM activities WHERE source = 'strava' AND external_id = '999001'`,
+    ).first<{ name: string; distanceM: number; kcal: number | null }>();
+    expect(stored).toEqual({ name: "Lunch Trail Run", distanceM: 8400, kcal: 612 });
+
+    // A later list-only upsert (without calories) must keep the exact 612 kcal
+    await storeActivities(syncEnv, [{ ...listItem, calories: undefined }]);
+    const afterUpsert = await env.DB.prepare(
+      `SELECT kcal FROM activities WHERE source = 'strava' AND external_id = '999001'`,
+    ).first<{ kcal: number | null }>();
+    expect(afterUpsert?.kcal).toBe(612);
+
+    // Status endpoint now includes lastSyncAt
+    const statusRes = await app.request("/api/strava/status", {}, syncEnv);
+    expect(await statusRes.json()).toMatchObject({
+      configured: true,
+      connected: true,
+      lastSyncAt: res.syncedAt,
+    });
   });
 });

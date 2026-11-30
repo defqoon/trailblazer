@@ -197,6 +197,15 @@ export function NutritionSettingsPanel({
             />
           </Field>
 
+          <Field label="Daily step goal" hint="Target shown in the Steps visual on Today (from Garmin / Health Connect).">
+            <NumberInput
+              value={draft.dailyStepGoal}
+              onChange={(v) => update("dailyStepGoal", Math.min(50000, Math.max(1000, v ?? 10000)))}
+              suffix="steps"
+              integer
+            />
+          </Field>
+
           <Field label="Weekly weigh-in reminder" hint="Gentle once-a-week nudge to keep your trend accurate.">
             <div className="flex items-center gap-2">
               <input
