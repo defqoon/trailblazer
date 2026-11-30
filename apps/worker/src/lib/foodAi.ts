@@ -15,10 +15,29 @@ export interface EstimateFoodInput {
   uncertaintyThresholdKcal: number;
 }
 
+export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+export const FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
+
+export interface AiTokenUsage {
+  promptTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
 export interface EstimateFoodResult {
   provider: "gemini";
   model: string;
   estimate: FoodEstimate;
+  usage: AiTokenUsage;
+}
+
+export class GeminiApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 export class AiNotConfiguredError extends Error {
@@ -193,15 +212,21 @@ async function callGemini(
     });
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const res = await fetchFn(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    signal: AbortSignal.timeout(25_000),
     body: JSON.stringify({
       system_instruction: { parts: [{ text: buildSystemPrompt(input.uncertaintyThresholdKcal) }] },
       contents: [{ role: "user", parts }],
       generationConfig: {
         temperature: 0.2,
+        maxOutputTokens: 1200,
+        thinkingConfig: { thinkingLevel: "low" },
         responseMimeType: "application/json",
         responseSchema: GEMINI_RESPONSE_SCHEMA,
       },
@@ -210,11 +235,12 @@ async function callGemini(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 300)}`);
+    throw new GeminiApiError(res.status, `Gemini API error (${res.status}): ${errText.slice(0, 300)}`);
   }
 
   const data = (await res.json()) as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
   };
   const jsonText = data.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!jsonText) throw new Error("Gemini returned an empty response");
@@ -223,6 +249,11 @@ async function callGemini(
     provider: "gemini",
     model,
     estimate: normalizeEstimate(parsed, input.uncertaintyThresholdKcal),
+    usage: {
+      promptTokens: data.usageMetadata?.promptTokenCount ?? 0,
+      outputTokens: data.usageMetadata?.candidatesTokenCount ?? 0,
+      totalTokens: data.usageMetadata?.totalTokenCount ?? 0,
+    },
   };
 }
 
@@ -230,9 +261,15 @@ export async function estimateFoodWithAi(
   env: Pick<Env, "GEMINI_API_KEY" | "GEMINI_MODEL">,
   input: EstimateFoodInput,
   fetchFn: typeof fetch = fetch,
+  modelOverride?: string,
 ): Promise<EstimateFoodResult> {
   if (!env.GEMINI_API_KEY) throw new AiNotConfiguredError();
-  return callGemini(env.GEMINI_API_KEY, env.GEMINI_MODEL || "gemini-2.5-flash", input, fetchFn);
+  return callGemini(
+    env.GEMINI_API_KEY,
+    modelOverride || env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
+    input,
+    fetchFn,
+  );
 }
 
 export interface TranscribeFoodAudioInput {
@@ -244,6 +281,7 @@ export interface TranscribeFoodAudioResult {
   provider: "gemini";
   model: string;
   transcript: string;
+  usage: AiTokenUsage;
 }
 
 /**
@@ -256,12 +294,16 @@ export async function transcribeFoodAudioWithAi(
   fetchFn: typeof fetch = fetch,
 ): Promise<TranscribeFoodAudioResult> {
   if (!env.GEMINI_API_KEY) throw new AiNotConfiguredError();
-  const model = env.GEMINI_MODEL || "gemini-2.5-flash";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+  const model = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
   const res = await fetchFn(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      "x-goog-api-key": env.GEMINI_API_KEY,
+    },
+    signal: AbortSignal.timeout(25_000),
     body: JSON.stringify({
       contents: [
         {
@@ -281,22 +323,30 @@ export async function transcribeFoodAudioWithAi(
       ],
       generationConfig: {
         temperature: 0,
+        maxOutputTokens: 512,
+        thinkingConfig: { thinkingLevel: "low" },
       },
     }),
   });
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    throw new Error(`Gemini audio error (${res.status}): ${errText.slice(0, 300)}`);
+    throw new GeminiApiError(res.status, `Gemini audio error (${res.status}): ${errText.slice(0, 300)}`);
   }
 
   const data = (await res.json()) as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
   };
   const transcript = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? "";
   return {
     provider: "gemini",
     model,
     transcript,
+    usage: {
+      promptTokens: data.usageMetadata?.promptTokenCount ?? 0,
+      outputTokens: data.usageMetadata?.candidatesTokenCount ?? 0,
+      totalTokens: data.usageMetadata?.totalTokenCount ?? 0,
+    },
   };
 }

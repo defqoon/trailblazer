@@ -30,6 +30,8 @@ export function useNutritionDay(date: string) {
   return useQuery({
     queryKey: ["nutrition", "day", date],
     queryFn: () => api<NutritionDayDto>(`/nutrition/day?date=${encodeURIComponent(date)}`),
+    refetchInterval: (q) =>
+      q.state.data?.entries.some((e) => e.status === "estimating") ? 2000 : false,
   });
 }
 
@@ -155,6 +157,86 @@ export function useDeleteFoodEntry() {
       qc.invalidateQueries({ queryKey: ["nutrition"] });
       qc.invalidateQueries({ queryKey: ["food", "presets"] });
     },
+  });
+}
+
+export interface LogFoodAsyncParams {
+  description: string;
+  meal?: MealType;
+  photo?: File | null;
+  eatenAt?: string;
+  date?: string;
+}
+
+export function useLogFoodAsync() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (params: LogFoodAsyncParams): Promise<{ entry: FoodEntryDto }> => {
+      const payload = {
+        description: params.description,
+        meal: params.meal,
+        eatenAt: params.eatenAt,
+        date: params.date,
+      };
+      if (params.photo) {
+        const compressed = await compressFoodPhoto(params.photo);
+        const form = new FormData();
+        form.append("payload", JSON.stringify(payload));
+        form.append("photo", compressed);
+        const res = await fetch("/api/food/log-async", {
+          method: "POST",
+          body: form,
+          credentials: "same-origin",
+        });
+        if (!res.ok) throw new ApiError(res.status, await res.text());
+        return res.json() as Promise<{ entry: FoodEntryDto }>;
+      }
+      return api<{ entry: FoodEntryDto }>("/food/log-async", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["nutrition"] });
+      qc.invalidateQueries({ queryKey: ["food", "presets"] });
+      qc.invalidateQueries({ queryKey: ["ai", "usage"] });
+    },
+  });
+}
+
+export function useClarifyFoodEntry() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, answers }: { id: number; answers: FoodClarificationTurn[] }) =>
+      api<{ entry: FoodEntryDto }>(`/food/entries/${id}/clarify`, {
+        method: "POST",
+        body: JSON.stringify({ answers }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["nutrition"] });
+      qc.invalidateQueries({ queryKey: ["ai", "usage"] });
+    },
+  });
+}
+
+export function useRetryFoodEntry() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) =>
+      api<{ entry: FoodEntryDto }>(`/food/entries/${id}/retry`, { method: "POST" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["nutrition"] });
+      qc.invalidateQueries({ queryKey: ["ai", "usage"] });
+    },
+  });
+}
+
+export function useAcceptFoodEntry() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) =>
+      api<{ entry: FoodEntryDto }>(`/food/entries/${id}/accept`, { method: "POST" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["nutrition"] }),
   });
 }
 

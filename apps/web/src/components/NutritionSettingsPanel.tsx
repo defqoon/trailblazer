@@ -39,7 +39,7 @@ export function NutritionSettingsPanel({
     setDraft((prev) => ({ ...prev, [key]: val }));
 
   const handleSave = async () => {
-    const res = await save.mutateAsync(draft);
+    const res = await save.mutateAsync({ ...draft, dexaBmrKcal: null, dexaLeanMassKg: null });
     if ((res.settings.calorieAlertEnabled || res.settings.weighInReminderEnabled) && perm === "prompt") {
       const ok = await requestNotificationPermission();
       setPerm(ok ? "granted" : "denied");
@@ -110,25 +110,6 @@ export function NutritionSettingsPanel({
               <option value="strength">Strength / muscle gain</option>
               <option value="hybrid">Hybrid (endurance + strength)</option>
             </select>
-          </Field>
-
-          <Field label="DEXA scan RMR / BMR" hint="Enter directly from your DEXA report if you have it.">
-            <NumberInput
-              value={draft.dexaBmrKcal}
-              onChange={(v) => update("dexaBmrKcal", v)}
-              suffix="kcal"
-              allowEmpty
-              integer
-            />
-          </Field>
-
-          <Field label="DEXA lean mass (optional)" hint="Used for Katch-McArdle BMR if RMR is blank.">
-            <NumberInput
-              value={draft.dexaLeanMassKg}
-              onChange={(v) => update("dexaLeanMassKg", v)}
-              suffix="kg"
-              allowEmpty
-            />
           </Field>
 
           <Field label="Non-workout daily activity" hint="Baseline movement outside logged workouts.">

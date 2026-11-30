@@ -219,11 +219,31 @@ export const foodEstimateSchema = z.object({
 });
 export type FoodEstimate = z.infer<typeof foodEstimateSchema>;
 
+export const FOOD_ENTRY_STATUSES = ["estimating", "needs_info", "done", "error"] as const;
+export const foodEntryStatusSchema = z.enum(FOOD_ENTRY_STATUSES);
+export type FoodEntryStatus = z.infer<typeof foodEntryStatusSchema>;
+
 export const foodClarificationTurnSchema = z.object({
   question: z.string().min(1).max(300),
   answer: z.string().min(1).max(500),
 });
 export type FoodClarificationTurn = z.infer<typeof foodClarificationTurnSchema>;
+
+export const foodEntryClarifySchema = z.object({
+  answers: z.array(foodClarificationTurnSchema).min(1).max(6),
+});
+export type FoodEntryClarify = z.infer<typeof foodEntryClarifySchema>;
+
+export interface FoodEstimationMeta {
+  followUpQuestions?: FoodFollowUpQuestion[];
+  clarifications?: FoodClarificationTurn[];
+  notes?: string;
+  error?: string | null;
+  model?: string | null;
+  attempt?: number;
+  maxAttempts?: number;
+  nextRetryAt?: string | null;
+}
 
 export const foodEstimateRequestSchema = z.object({
   description: z.string().max(2000).default(""),

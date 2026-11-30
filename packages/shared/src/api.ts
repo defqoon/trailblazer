@@ -1,6 +1,8 @@
 import type {
   AthleteProfile,
+  FoodEntryStatus,
   FoodEstimate,
+  FoodEstimationMeta,
   FoodItem,
   Goal,
   MealType,
@@ -67,6 +69,8 @@ export interface FoodEntryDto {
   carbsG: number;
   fatG: number;
   confidence: "low" | "medium" | "high" | null;
+  status: FoodEntryStatus;
+  estimationMeta: FoodEstimationMeta | null;
   userCorrected: boolean;
   createdAt: string;
 }
@@ -163,4 +167,20 @@ export interface ProfileDto {
   latestScaleFatPct: number | null;
   latestScale: LatestScaleDto | null;
   dexaScans: DexaScanDto[];
+}
+
+export interface AiUsageDto {
+  model: string;
+  ptDate: string;
+  today: {
+    requests: number;
+    okRequests: number;
+    rateLimited: number;
+    errors: number;
+    totalTokens: number;
+  };
+  last7Days: {
+    requests: number;
+    totalTokens: number;
+  };
 }

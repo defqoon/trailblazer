@@ -23,6 +23,7 @@ export interface Env {
 
 export type Job =
   | { kind: "dexa.extract"; scanId: number }
+  | { kind: "food.estimate"; entryId: number; attempt: number }
   | { kind: "strava.activity"; activityId: number; aspect: "create" | "update" | "delete" }
   | { kind: "strava.backfill"; before?: number };
 

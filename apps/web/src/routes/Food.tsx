@@ -6,15 +6,16 @@ import {
   type MealType,
 } from "@trailblazer/shared";
 import { useEffect, useRef, useState } from "react";
+import { FoodEntryRow } from "../components/FoodEntryRow";
 import { FoodPresetsPicker } from "../components/FoodPresetsPicker";
 import { Badge, Button, Card, inputClass, NumberInput } from "../components/ui";
 import { maybeNotifyCalorieLimit } from "../lib/notifications";
 import {
   localIsoDate,
   shiftIsoDate,
-  useDeleteFoodEntry,
   useEstimateFood,
   useFoodPresets,
+  useLogFoodAsync,
   useNutritionDay,
   useSaveFoodEntry,
   useSpeechDictation,
@@ -43,8 +44,13 @@ export function FoodPage() {
   const [date, setDate] = useState(today);
 
   // Composer state
+  const [logMode, setLogMode] = useState<"ai" | "manual">("ai");
   const [meal, setMeal] = useState<MealType>(defaultMealForHour);
   const [description, setDescription] = useState("");
+  const [manualKcal, setManualKcal] = useState<number | null>(null);
+  const [manualProtein, setManualProtein] = useState<number | null>(null);
+  const [manualCarbs, setManualCarbs] = useState<number | null>(null);
+  const [manualFat, setManualFat] = useState<number | null>(null);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [draftEstimate, setDraftEstimate] = useState<FoodEstimateResponseDto | null>(null);
@@ -64,8 +70,8 @@ export function FoodPage() {
   const dayQuery = useNutritionDay(date);
   const presetsQuery = useFoodPresets(meal, presetSearch);
   const estimateMut = useEstimateFood();
+  const logAsync = useLogFoodAsync();
   const saveEntry = useSaveFoodEntry();
-  const deleteEntry = useDeleteFoodEntry();
 
   const dictation = useSpeechDictation((transcript) => {
     setDescription((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
@@ -106,17 +112,41 @@ export function FoodPage() {
     setPhotoPreview(file ? URL.createObjectURL(file) : null);
   };
 
-  const handleEstimate = async () => {
+  const handleLogAsync = async () => {
     if (!description.trim() && !photoFile) return;
-    setSelectedPreset(null);
-    setPortionScale(1);
-    setClarifications([]);
-    const res = await estimateMut.mutateAsync({
+    const eatenAt = date === today ? new Date().toISOString() : `${date}T12:00:00.000Z`;
+    await logAsync.mutateAsync({
       description,
       meal,
       photo: photoFile,
+      eatenAt,
     });
-    applyEstimateResult(res);
+    setDescription("");
+    handlePhotoChange(null);
+    setSelectedPreset(null);
+    setDraftEstimate(null);
+  };
+
+  const handleLogManual = async () => {
+    if (!description.trim() || manualKcal == null || manualKcal < 0) return;
+    const eatenAt = date === today ? new Date().toISOString() : `${date}T12:00:00.000Z`;
+    await saveEntry.mutateAsync({
+      eatenAt,
+      meal,
+      description: description.trim(),
+      items: [],
+      kcal: Math.round(manualKcal),
+      proteinG: manualProtein ?? 0,
+      carbsG: manualCarbs ?? 0,
+      fatG: manualFat ?? 0,
+      confidence: "high",
+      userCorrected: true,
+    });
+    setDescription("");
+    setManualKcal(null);
+    setManualProtein(null);
+    setManualCarbs(null);
+    setManualFat(null);
   };
 
   const handleQuickLogPreset = async (preset: FoodPresetDto) => {
@@ -182,6 +212,7 @@ export function FoodPage() {
   };
 
   const handleSelectPresetToEdit = (preset: FoodPresetDto) => {
+    setLogMode("ai");
     setDescription(preset.description);
     handlePhotoChange(null);
     setClarifications([]);
@@ -268,13 +299,43 @@ export function FoodPage() {
 
       {/* Meal Composer */}
       <Card className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold">Log a meal</h2>
-              {draftEstimate && (
-                <Button variant="ghost" className="min-h-8 px-2 text-xs" onClick={resetComposer}>
-                  Clear
-                </Button>
-              )}
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-full bg-black/5 p-0.5 dark:bg-white/10" role="tablist" aria-label="Logging mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={logMode === "ai"}
+                    onClick={() => setLogMode("ai")}
+                    className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                      logMode === "ai"
+                        ? "bg-pine text-white shadow-sm dark:bg-emerald-300 dark:text-neutral-950"
+                        : "text-rock hover:text-neutral-900 dark:hover:text-white"
+                    }`}
+                  >
+                    Log with AI
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={logMode === "manual"}
+                    onClick={() => setLogMode("manual")}
+                    className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                      logMode === "manual"
+                        ? "bg-pine text-white shadow-sm dark:bg-emerald-300 dark:text-neutral-950"
+                        : "text-rock hover:text-neutral-900 dark:hover:text-white"
+                    }`}
+                  >
+                    Log manually
+                  </button>
+                </div>
+                {logMode === "ai" && draftEstimate && (
+                  <Button variant="ghost" className="min-h-8 px-2 text-xs" onClick={resetComposer}>
+                    Clear
+                  </Button>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-1.5">
@@ -305,6 +366,46 @@ export function FoodPage() {
               onSelectToEdit={handleSelectPresetToEdit}
             />
 
+            {logMode === "manual" ? (
+              <div className="space-y-3">
+                <input
+                  type="text"
+                  className={`${inputClass} py-2.5 text-sm`}
+                  placeholder='What did you eat? e.g. "Quest chocolate protein bar"'
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-rock">Calories</span>
+                    <NumberInput value={manualKcal} onChange={setManualKcal} suffix="kcal" integer allowEmpty />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-rock">Protein (opt)</span>
+                    <NumberInput value={manualProtein} onChange={setManualProtein} suffix="g" allowEmpty />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-rock">Carbs (opt)</span>
+                    <NumberInput value={manualCarbs} onChange={setManualCarbs} suffix="g" allowEmpty />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-rock">Fat (opt)</span>
+                    <NumberInput value={manualFat} onChange={setManualFat} suffix="g" allowEmpty />
+                  </div>
+                </div>
+                {saveEntry.isError && <p className="text-xs text-ember">{saveEntry.error.message}</p>}
+                <div className="flex justify-end">
+                  <Button
+                    className="min-h-10 px-4 text-xs"
+                    disabled={saveEntry.isPending || !description.trim() || manualKcal == null || manualKcal < 0}
+                    onClick={handleLogManual}
+                  >
+                    {saveEntry.isPending ? "Saving…" : "Save meal"}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <>
             <textarea
               rows={3}
               className={`${inputClass} py-2.5 text-sm`}
@@ -389,13 +490,14 @@ export function FoodPage() {
               />
               <Button
                 className="ml-auto min-h-10 px-4 text-xs"
-                disabled={estimateMut.isPending || (!description.trim() && !photoFile)}
-                onClick={handleEstimate}
+                disabled={logAsync.isPending || (!description.trim() && !photoFile)}
+                onClick={handleLogAsync}
               >
-                {estimateMut.isPending ? "Estimating…" : "Estimate calories"}
+                {logAsync.isPending ? "Adding…" : "Log meal"}
               </Button>
             </div>
 
+            {logAsync.isError && <p className="text-xs text-ember">{logAsync.error.message}</p>}
             {estimateMut.isError && <p className="text-xs text-ember">{estimateMut.error.message}</p>}
 
             {/* Estimate result + optional clarification loop */}
@@ -581,6 +683,8 @@ export function FoodPage() {
                 </div>
               </div>
             )}
+              </>
+            )}
           </Card>
 
       {/* Logged Meals */}
@@ -603,39 +707,7 @@ export function FoodPage() {
           ) : (
             <ul className="divide-y divide-black/10 dark:divide-white/10">
               {day.entries.map((entry) => (
-                <li key={entry.id} className="flex items-start gap-3 py-2.5">
-                  {entry.photoKey && (
-                    <img
-                      src={`/api/food/photo/${entry.photoKey.replace(/^food\//, "")}`}
-                      alt=""
-                      className="h-14 w-14 shrink-0 rounded-lg object-cover"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-1.5">
-                      {entry.meal && <Badge>{MEAL_LABELS[entry.meal]}</Badge>}
-                      <span className="text-sm font-semibold">{Math.round(entry.kcal)} kcal</span>
-                      {entry.kcalMin != null && entry.kcalMax != null && (
-                        <span className="text-[11px] text-rock">
-                          ({Math.round(entry.kcalMin)}–{Math.round(entry.kcalMax)})
-                        </span>
-                      )}
-                    </div>
-                    <p className="truncate text-xs text-neutral-700 dark:text-neutral-300">{entry.description}</p>
-                    <p className="text-[11px] text-rock">
-                      P {entry.proteinG}g · C {entry.carbsG}g · F {entry.fatG}g
-                    </p>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    className="min-h-8 px-2 text-xs text-rock hover:text-ember"
-                    disabled={deleteEntry.isPending}
-                    onClick={() => deleteEntry.mutate(entry.id)}
-                    aria-label="Delete meal"
-                  >
-                    ✕
-                  </Button>
-                </li>
+                <FoodEntryRow key={entry.id} entry={entry} />
               ))}
             </ul>
           )}

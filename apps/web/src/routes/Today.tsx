@@ -1,4 +1,4 @@
-import type { MealType } from "@trailblazer/shared";
+import type { AiUsageDto, MealType } from "@trailblazer/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
@@ -24,6 +24,7 @@ export function TodayPage() {
   const today = localIsoDate();
   const me = useQuery({ queryKey: ["me"], queryFn: () => api<{ email: string }>("/me") });
   const dayQuery = useNutritionDay(today);
+  const aiUsage = useQuery({ queryKey: ["ai", "usage"], queryFn: () => api<AiUsageDto>("/ai/usage") });
   const day = dayQuery.data;
   const [notifPerm, setNotifPerm] = useState<"granted" | "denied" | "prompt" | "unsupported">("granted");
 
@@ -141,7 +142,19 @@ export function TodayPage() {
                       </span>
                     </div>
                     <span className="shrink-0 text-xs font-semibold">
-                      {Math.round(entry.kcal)} kcal
+                      {entry.status === "estimating" ? (
+                        <span className="animate-pulse font-medium text-pine dark:text-emerald-300">Estimating…</span>
+                      ) : entry.status === "needs_info" ? (
+                        <Link to="/food" className="text-ember hover:underline">
+                          Needs info
+                        </Link>
+                      ) : entry.status === "error" ? (
+                        <Link to="/food" className="text-ember hover:underline">
+                          Failed
+                        </Link>
+                      ) : (
+                        `${Math.round(entry.kcal)} kcal`
+                      )}
                     </span>
                   </li>
                 ))}
@@ -183,6 +196,44 @@ export function TodayPage() {
             </Card>
           )}
         </>
+      )}
+
+      {aiUsage.data && (
+        <Card className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold">Gemini API usage</h2>
+              <Badge>{aiUsage.data.model}</Badge>
+            </div>
+            <a
+              href="https://aistudio.google.com/rate-limit"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs font-medium text-pine hover:underline dark:text-emerald-300"
+            >
+              Quotas ↗
+            </a>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="rounded-xl bg-black/[0.03] px-3 py-2 dark:bg-white/[0.04]">
+              <div className="text-[11px] text-rock">Today (resets midnight PT)</div>
+              <div className="font-semibold">
+                {aiUsage.data.today.requests} req · {(aiUsage.data.today.totalTokens / 1000).toFixed(1)}k tok
+              </div>
+            </div>
+            <div className="rounded-xl bg-black/[0.03] px-3 py-2 dark:bg-white/[0.04]">
+              <div className="text-[11px] text-rock">Last 7 days</div>
+              <div className="font-semibold">
+                {aiUsage.data.last7Days.requests} req · {(aiUsage.data.last7Days.totalTokens / 1000).toFixed(1)}k tok
+              </div>
+            </div>
+          </div>
+          {aiUsage.data.today.rateLimited > 0 && (
+            <p className="text-xs text-ember">
+              Hit rate limit {aiUsage.data.today.rateLimited}× today — free-tier RPD resets at midnight Pacific Time.
+            </p>
+          )}
+        </Card>
       )}
     </section>
   );

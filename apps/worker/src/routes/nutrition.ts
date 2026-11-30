@@ -182,16 +182,19 @@ nutritionRoutes.get("/nutrition/day", async (c) => {
     carbsG: row.carbsG,
     fatG: row.fatG,
     confidence: (row.confidence as "low" | "medium" | "high" | null) ?? null,
+    status: row.status,
+    estimationMeta: (row.estimationMeta as FoodEntryDto["estimationMeta"]) ?? null,
     userCorrected: Boolean(row.userCorrected),
     createdAt: row.createdAt,
   }));
 
+  const countedEntries = entries.filter((e) => e.status !== "estimating" && e.status !== "error");
   const totals = {
-    kcal: Math.round(entries.reduce((s, e) => s + e.kcal, 0)),
-    proteinG: Math.round(entries.reduce((s, e) => s + e.proteinG, 0) * 10) / 10,
-    carbsG: Math.round(entries.reduce((s, e) => s + e.carbsG, 0) * 10) / 10,
-    fatG: Math.round(entries.reduce((s, e) => s + e.fatG, 0) * 10) / 10,
-    mealCount: entries.length,
+    kcal: Math.round(countedEntries.reduce((s, e) => s + e.kcal, 0)),
+    proteinG: Math.round(countedEntries.reduce((s, e) => s + e.proteinG, 0) * 10) / 10,
+    carbsG: Math.round(countedEntries.reduce((s, e) => s + e.carbsG, 0) * 10) / 10,
+    fatG: Math.round(countedEntries.reduce((s, e) => s + e.fatG, 0) * 10) / 10,
+    mealCount: countedEntries.length,
   };
 
   const remainingKcal = targets.adjustedKcal - totals.kcal;

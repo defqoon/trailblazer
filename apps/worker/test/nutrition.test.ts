@@ -141,7 +141,7 @@ describe("nutrition & food routes", () => {
       );
 
     const wideRes = await estimateFoodWithAi(
-      { GEMINI_API_KEY: "test-key", GEMINI_MODEL: "gemini-2.5-flash" },
+      { GEMINI_API_KEY: "test-key", GEMINI_MODEL: "gemini-3.8-flash" },
       { description: "100g oatmeal, soy milk, yogurt, a bit of honey and protein powder", uncertaintyThresholdKcal: 200 },
       mockWide,
     );

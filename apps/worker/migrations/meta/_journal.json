@@ -50,6 +50,20 @@
       "when": 1795981501168,
       "tag": "0006_dexa_source_url",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1795982760879,
+      "tag": "0007_ai_usage_log",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796021745693,
+      "tag": "0008_food_async_status",
+      "breakpoints": true
     }
   ]
 }

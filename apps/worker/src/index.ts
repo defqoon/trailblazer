@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { AppEnv, Env, Job } from "./env";
 import { requireAccess } from "./lib/access";
-import { foodRoutes } from "./routes/food";
+import { foodRoutes, processFoodEstimationJob } from "./routes/food";
 import { healthRoutes } from "./routes/health";
 import { nutritionRoutes } from "./routes/nutrition";
 import { planRoutes } from "./routes/plan";
@@ -47,9 +47,17 @@ export default {
     }
   },
 
-  async queue(batch: MessageBatch<Job>, _env: Env) {
+  async queue(batch: MessageBatch<Job>, env: Env) {
     for (const msg of batch.messages) {
-      console.log("job not yet implemented", msg.body.kind);
+      try {
+        if (msg.body.kind === "food.estimate") {
+          await processFoodEstimationJob(env, msg.body.entryId, msg.body.attempt);
+        } else {
+          console.log("job not yet implemented", msg.body.kind);
+        }
+      } catch (err) {
+        console.error("queue job failed", msg.body.kind, err);
+      }
       msg.ack();
     }
   },
