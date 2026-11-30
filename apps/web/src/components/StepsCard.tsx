@@ -7,10 +7,12 @@ import { Badge, Button, Card } from "./ui";
 export function StepsCard({
   steps,
   goal,
+  restingHr,
   updatedAt,
 }: {
   steps: number | null;
   goal: number;
+  restingHr: number | null;
   updatedAt: string | null;
 }) {
   const qc = useQueryClient();
@@ -107,19 +109,37 @@ export function StepsCard({
             ))}
           </div>
 
-          {updatedAt && (
-            <p className="text-[11px] text-rock">
-              Synced from Health Connect · {new Date(updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-            </p>
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
+            <div className="flex items-center gap-1.5">
+              <span aria-hidden>❤️</span>
+              <span className="text-rock">Resting HR</span>
+              <span className="font-semibold tabular-nums">
+                {restingHr != null ? `${Math.round(restingHr)} bpm` : "–"}
+              </span>
+            </div>
+            {updatedAt && (
+              <span className="text-[11px] text-rock">
+                Synced · {new Date(updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              </span>
+            )}
+          </div>
         </div>
       ) : (
-        <p className="text-xs text-rock">
-          No steps synced for today yet.{" "}
-          {native
-            ? "Enable Garmin Connect → Health Connect on your phone and tap Sync above."
-            : "Sync via Health Connect in the Android app to see your Garmin watch steps here."}
-        </p>
+        <div className="space-y-2">
+          {restingHr != null && (
+            <div className="flex items-center gap-1.5 text-xs">
+              <span aria-hidden>❤️</span>
+              <span className="text-rock">Resting HR</span>
+              <span className="font-semibold tabular-nums">{Math.round(restingHr)} bpm</span>
+            </div>
+          )}
+          <p className="text-xs text-rock">
+            No steps synced for today yet.{" "}
+            {native
+              ? "Enable Garmin Connect → Health Connect on your phone and tap Sync above."
+              : "Sync via Health Connect in the Android app to see your Garmin watch steps here."}
+          </p>
+        </div>
       )}
 
       {sync.isError && <p className="text-xs text-ember">Steps sync failed: {sync.error.message}</p>}

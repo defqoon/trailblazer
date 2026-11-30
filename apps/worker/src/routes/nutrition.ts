@@ -234,6 +234,7 @@ nutritionRoutes.get("/nutrition/day", async (c) => {
     alertTriggered,
     steps: todayMetric?.steps ?? null,
     stepsUpdatedAt: todayMetric?.updatedAt ?? null,
+    restingHr: todayMetric?.restingHr ?? null,
     workouts,
     plannedToday: todayPlanned.map((w) => ({
       id: w.id,

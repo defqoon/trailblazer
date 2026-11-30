@@ -65,20 +65,71 @@ const localDate = (iso: string) => {
 };
 const round1 = (x: number) => Math.round(x * 10) / 10;
 
-async function samples(dataType: HealthDataType, startDate: string, endDate: string): Promise<HealthSample[]> {
-  const { samples } = await Health.readSamples({ dataType, startDate, endDate, limit: 5000, ascending: true });
+async function samples(
+  dataType: HealthDataType,
+  startDate: string,
+  endDate: string,
+  ascending = true,
+): Promise<HealthSample[]> {
+  const { samples } = await Health.readSamples({ dataType, startDate, endDate, limit: 5000, ascending });
   return samples;
 }
 
-/** Average value per local day. */
+const isGarminSample = (s: HealthSample) =>
+  Boolean(s.sourceId?.toLowerCase().includes("garmin") || s.sourceName?.toLowerCase().includes("garmin"));
+
+/** Average value per local day, preferring Garmin Connect samples when present on that day. */
 function dailyAverage(list: HealthSample[]): Map<string, number> {
-  const acc = new Map<string, { sum: number; n: number }>();
+  const byDay = new Map<string, HealthSample[]>();
   for (const s of list) {
     const day = localDate(s.startDate);
-    const a = acc.get(day) ?? { sum: 0, n: 0 };
-    acc.set(day, { sum: a.sum + s.value, n: a.n + 1 });
+    const arr = byDay.get(day) ?? [];
+    arr.push(s);
+    byDay.set(day, arr);
   }
-  return new Map([...acc].map(([day, a]) => [day, round1(a.sum / a.n)]));
+  const out = new Map<string, number>();
+  for (const [day, items] of byDay) {
+    const garmin = items.filter(isGarminSample);
+    const chosen = garmin.length > 0 ? garmin : items;
+    const sum = chosen.reduce((acc, s) => acc + s.value, 0);
+    out.set(day, round1(sum / chosen.length));
+  }
+  return out;
+}
+
+/**
+ * Sum daily steps from a single preferred source (Garmin Connect first, then any watch source)
+ * so phone pedometer / Google Fit intervals are never double-counted on top of Garmin watch steps.
+ */
+function dailyStepsFromPreferredSource(list: HealthSample[]): Map<string, number> {
+  const byDay = new Map<string, HealthSample[]>();
+  for (const s of list) {
+    const day = localDate(s.startDate);
+    const arr = byDay.get(day) ?? [];
+    arr.push(s);
+    byDay.set(day, arr);
+  }
+
+  const out = new Map<string, number>();
+  for (const [day, items] of byDay) {
+    const garmin = items.filter(isGarminSample);
+    if (garmin.length > 0) {
+      out.set(day, Math.round(garmin.reduce((acc, s) => acc + s.value, 0)));
+      continue;
+    }
+    const watch = items.filter((s) => s.deviceType === "watch");
+    if (watch.length > 0) {
+      // Group by sourceId so two watch apps don't get added together
+      const bySource = new Map<string, number>();
+      for (const s of watch) {
+        const key = s.sourceId || s.sourceName || "watch";
+        bySource.set(key, (bySource.get(key) ?? 0) + s.value);
+      }
+      const best = Math.max(...bySource.values());
+      out.set(day, Math.round(best));
+    }
+  }
+  return out;
 }
 
 /** Read the last `days` days from Health Connect and shape them for the API. */
@@ -102,12 +153,25 @@ export async function collect(days: number): Promise<{ payload: HealthSync; skip
     }
   };
 
-  // Steps: Health Connect's aggregate de-duplicates overlapping sources (phone + watch).
+  // Steps: start from Health Connect's daily aggregate, then override recent days (up to 14d)
+  // with Garmin-only (or watch-only) raw samples so phone steps aren't double-counted on top of Garmin.
   const steps = await safe(
     "steps",
     async () => {
-      const { samples } = await Health.queryAggregated({ dataType: "steps", startDate, endDate, bucket: "day", aggregation: "sum" });
-      return new Map(samples.map((s) => [localDate(s.startDate), Math.round(s.value)]));
+      const { samples: agg } = await Health.queryAggregated({ dataType: "steps", startDate, endDate, bucket: "day", aggregation: "sum" });
+      const merged = new Map(agg.map((s) => [localDate(s.startDate), Math.round(s.value)]));
+      try {
+        const recentStart = new Date(end.getTime() - Math.min(days, 14) * 86_400_000);
+        recentStart.setHours(0, 0, 0, 0);
+        const rawSteps = await samples("steps", recentStart.toISOString(), endDate, false);
+        const preferred = dailyStepsFromPreferredSource(rawSteps);
+        for (const [day, count] of preferred) {
+          merged.set(day, count);
+        }
+      } catch {
+        /* keep Health Connect aggregated fallback */
+      }
+      return merged;
     },
     new Map<string, number>(),
   );

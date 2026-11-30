@@ -35,6 +35,7 @@ stravaRoutes.get("/strava/status", async (c) => {
     athlete: tokens ? { firstname: tokens.athlete.firstname ?? null } : null,
     scopeOk: tokens ? tokens.scope.includes("activity:read") : null,
     lastSyncAt: row?.lastSyncAt ?? null,
+    callbackDomain: new URL(c.req.url).hostname,
   });
 });
 

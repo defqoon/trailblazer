@@ -64,6 +64,11 @@ export function Connections({ returnPath }: { returnPath: string }) {
             <Button variant="secondary" onClick={() => connectStrava(returnPath)}>
               Connect Strava
             </Button>
+            {s?.callbackDomain && (
+              <p className="text-[11px] text-rock">
+                In Strava API settings, set Authorization Callback Domain to <code>{s.callbackDomain}</code>.
+              </p>
+            )}
           </div>
         )}
       </Row>

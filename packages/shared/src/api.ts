@@ -130,6 +130,7 @@ export interface NutritionDayDto {
   alertTriggered: boolean;
   steps: number | null;
   stepsUpdatedAt: string | null;
+  restingHr: number | null;
   workouts: NutritionDayWorkoutDto[];
   plannedToday: Array<{ id: number; title: string; sport: string; durationMin: number; status: WorkoutStatus }>;
   entries: FoodEntryDto[];

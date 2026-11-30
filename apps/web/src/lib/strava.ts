@@ -7,6 +7,7 @@ export interface StravaStatus {
   connected: boolean;
   athlete: { firstname: string | null } | null;
   lastSyncAt: string | null;
+  callbackDomain?: string;
 }
 
 export interface TrainingSummary {

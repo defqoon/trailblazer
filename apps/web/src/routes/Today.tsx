@@ -144,6 +144,7 @@ export function TodayPage() {
           <StepsCard
             steps={day.steps}
             goal={day.settings.dailyStepGoal}
+            restingHr={day.restingHr}
             updatedAt={day.stepsUpdatedAt}
           />
 
