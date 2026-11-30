@@ -16,6 +16,7 @@ export interface EstimateFoodInput {
 }
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+export const FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 export interface AiTokenUsage {
   promptTokens: number;
@@ -260,9 +261,15 @@ export async function estimateFoodWithAi(
   env: Pick<Env, "GEMINI_API_KEY" | "GEMINI_MODEL">,
   input: EstimateFoodInput,
   fetchFn: typeof fetch = fetch,
+  modelOverride?: string,
 ): Promise<EstimateFoodResult> {
   if (!env.GEMINI_API_KEY) throw new AiNotConfiguredError();
-  return callGemini(env.GEMINI_API_KEY, env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL, input, fetchFn);
+  return callGemini(
+    env.GEMINI_API_KEY,
+    modelOverride || env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
+    input,
+    fetchFn,
+  );
 }
 
 export interface TranscribeFoodAudioInput {

@@ -28,6 +28,7 @@ import {
   AiNotConfiguredError,
   DEFAULT_GEMINI_MODEL,
   estimateFoodWithAi,
+  FALLBACK_GEMINI_MODEL,
   GeminiApiError,
   transcribeFoodAudioWithAi,
 } from "../lib/foodAi";
@@ -95,8 +96,22 @@ const foodLogAsyncSchema = z.object({
   date: z.iso.date().optional(),
 });
 
-const MAX_ESTIMATE_ATTEMPTS = 3;
-const RETRY_DELAYS_S = [15, 45] as const;
+const ATTEMPTS_PER_MODEL = 3;
+const MAX_ESTIMATE_ATTEMPTS = ATTEMPTS_PER_MODEL * 2;
+/**
+ * Delays (seconds) after failed attempts 1..5:
+ *   1 -> 2 (+15s, primary 2/3)
+ *   2 -> 3 (+45s, primary 3/3)
+ *   3 -> 4 (+5s,  fallback 1/3)
+ *   4 -> 5 (+15s, fallback 2/3)
+ *   5 -> 6 (+45s, fallback 3/3)
+ */
+const RETRY_DELAYS_S = [15, 45, 5, 15, 45] as const;
+
+function modelForAttempt(env: Env, attempt: number): string {
+  const primary = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+  return attempt <= ATTEMPTS_PER_MODEL ? primary : FALLBACK_GEMINI_MODEL;
+}
 
 function isRetryableAiError(err: unknown): boolean {
   if (err instanceof GeminiApiError) {
@@ -128,8 +143,8 @@ async function runAsyncFoodEstimation(
   },
 ): Promise<void> {
   const db = getDb(env.DB);
-  const model = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
   const attempt = params.attempt ?? 1;
+  const activeModel = modelForAttempt(env, attempt);
 
   // Bail out if the entry was deleted or the user already entered calories manually.
   const current = await db.select().from(foodEntries).where(eq(foodEntries.id, entryId)).get();
@@ -152,14 +167,19 @@ async function runAsyncFoodEstimation(
 
   const threshold = await loadUncertaintyThreshold(env.DB);
   try {
-    const result = await estimateFoodWithAi(env, {
-      description: params.description,
-      meal: params.meal ?? undefined,
-      imageBase64,
-      imageMediaType,
-      clarifications: params.clarifications ?? [],
-      uncertaintyThresholdKcal: threshold,
-    });
+    const result = await estimateFoodWithAi(
+      env,
+      {
+        description: params.description,
+        meal: params.meal ?? undefined,
+        imageBase64,
+        imageMediaType,
+        clarifications: params.clarifications ?? [],
+        uncertaintyThresholdKcal: threshold,
+      },
+      fetch,
+      activeModel,
+    );
     await recordAiUsage(env.DB, {
       operation: "food_estimate",
       model: result.model,
@@ -183,6 +203,7 @@ async function runAsyncFoodEstimation(
       attempt,
       maxAttempts: MAX_ESTIMATE_ATTEMPTS,
       nextRetryAt: null,
+      model: result.model,
     };
 
     const descFallback =
@@ -208,17 +229,21 @@ async function runAsyncFoodEstimation(
     const isRateLimited = err instanceof GeminiApiError && err.status === 429;
     await recordAiUsage(env.DB, {
       operation: "food_estimate",
-      model,
+      model: activeModel,
       status: isRateLimited ? "rate_limited" : "error",
     });
 
-    // Exponential backoff via Cloudflare Queue up to 3 total attempts on transient errors (503, 429, 5xx, timeout).
+    // Exponential backoff via Cloudflare Queue: 3x primary model, then 3x fallback model on transient errors.
     if (attempt < MAX_ESTIMATE_ATTEMPTS && isRetryableAiError(err) && env.JOBS) {
+      const nextAttempt = attempt + 1;
+      const nextModel = modelForAttempt(env, nextAttempt);
+      const nextInModel = ((nextAttempt - 1) % ATTEMPTS_PER_MODEL) + 1;
       const delaySeconds = RETRY_DELAYS_S[attempt - 1] ?? 45;
       const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString();
+      const switchingToFallback = nextAttempt === ATTEMPTS_PER_MODEL + 1;
       try {
         await env.JOBS.send(
-          { kind: "food.estimate", entryId, attempt: attempt + 1 },
+          { kind: "food.estimate", entryId, attempt: nextAttempt },
           { delaySeconds },
         );
         const retryMeta: FoodEstimationMeta = {
@@ -226,7 +251,10 @@ async function runAsyncFoodEstimation(
           attempt,
           maxAttempts: MAX_ESTIMATE_ATTEMPTS,
           nextRetryAt,
-          error: `Gemini busy — retrying automatically (attempt ${attempt + 1}/${MAX_ESTIMATE_ATTEMPTS})…`,
+          model: nextModel,
+          error: switchingToFallback
+            ? `Primary model busy — switching to ${nextModel} (1/${ATTEMPTS_PER_MODEL})…`
+            : `Gemini busy — retrying on ${nextModel} (${nextInModel}/${ATTEMPTS_PER_MODEL})…`,
         };
         await db
           .update(foodEntries)
@@ -243,6 +271,7 @@ async function runAsyncFoodEstimation(
       attempt,
       maxAttempts: MAX_ESTIMATE_ATTEMPTS,
       nextRetryAt: null,
+      model: activeModel,
       error: friendlyAiError(err),
     };
     await db

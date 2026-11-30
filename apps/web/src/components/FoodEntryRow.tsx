@@ -39,6 +39,16 @@ export function FoodEntryRow({ entry }: { entry: FoodEntryDto }) {
     isEstimating && entry.estimationMeta?.attempt && entry.estimationMeta.attempt >= 1
       ? entry.estimationMeta.attempt + 1
       : null;
+  const retryingLabel = (() => {
+    if (!retryingAttempt) return "Estimating…";
+    const model = entry.estimationMeta?.model;
+    if (model) {
+      const inModel = ((retryingAttempt - 1) % 3) + 1;
+      const shortModel = model.replace(/^gemini-/, "");
+      return `Retrying ${shortModel} (${inModel}/3)…`;
+    }
+    return `Retrying (${retryingAttempt}/${entry.estimationMeta?.maxAttempts ?? 6})…`;
+  })();
 
   const startEditing = () => {
     setKcal(entry.kcal > 0 ? Math.round(entry.kcal) : null);
@@ -93,9 +103,7 @@ export function FoodEntryRow({ entry }: { entry: FoodEntryDto }) {
             {entry.meal && <Badge>{MEAL_LABELS[entry.meal]}</Badge>}
             {isEstimating ? (
               <span className="inline-flex animate-pulse items-center rounded-full bg-pine/10 px-2 py-0.5 text-[11px] font-medium text-pine dark:bg-emerald-300/15 dark:text-emerald-200">
-                {retryingAttempt
-                  ? `Retrying (${retryingAttempt}/${entry.estimationMeta?.maxAttempts ?? 3})…`
-                  : "Estimating…"}
+                {retryingLabel}
               </span>
             ) : isError ? (
               <span className="inline-flex items-center rounded-full bg-ember/15 px-2 py-0.5 text-[11px] font-semibold text-ember">

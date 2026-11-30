@@ -239,6 +239,7 @@ export interface FoodEstimationMeta {
   clarifications?: FoodClarificationTurn[];
   notes?: string;
   error?: string | null;
+  model?: string | null;
   attempt?: number;
   maxAttempts?: number;
   nextRetryAt?: string | null;

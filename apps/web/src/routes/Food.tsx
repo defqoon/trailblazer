@@ -44,8 +44,13 @@ export function FoodPage() {
   const [date, setDate] = useState(today);
 
   // Composer state
+  const [logMode, setLogMode] = useState<"ai" | "manual">("ai");
   const [meal, setMeal] = useState<MealType>(defaultMealForHour);
   const [description, setDescription] = useState("");
+  const [manualKcal, setManualKcal] = useState<number | null>(null);
+  const [manualProtein, setManualProtein] = useState<number | null>(null);
+  const [manualCarbs, setManualCarbs] = useState<number | null>(null);
+  const [manualFat, setManualFat] = useState<number | null>(null);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [draftEstimate, setDraftEstimate] = useState<FoodEstimateResponseDto | null>(null);
@@ -122,6 +127,28 @@ export function FoodPage() {
     setDraftEstimate(null);
   };
 
+  const handleLogManual = async () => {
+    if (!description.trim() || manualKcal == null || manualKcal < 0) return;
+    const eatenAt = date === today ? new Date().toISOString() : `${date}T12:00:00.000Z`;
+    await saveEntry.mutateAsync({
+      eatenAt,
+      meal,
+      description: description.trim(),
+      items: [],
+      kcal: Math.round(manualKcal),
+      proteinG: manualProtein ?? 0,
+      carbsG: manualCarbs ?? 0,
+      fatG: manualFat ?? 0,
+      confidence: "high",
+      userCorrected: true,
+    });
+    setDescription("");
+    setManualKcal(null);
+    setManualProtein(null);
+    setManualCarbs(null);
+    setManualFat(null);
+  };
+
   const handleQuickLogPreset = async (preset: FoodPresetDto) => {
     const eatenAt = date === today ? new Date().toISOString() : `${date}T12:00:00.000Z`;
     await saveEntry.mutateAsync({
@@ -185,6 +212,7 @@ export function FoodPage() {
   };
 
   const handleSelectPresetToEdit = (preset: FoodPresetDto) => {
+    setLogMode("ai");
     setDescription(preset.description);
     handlePhotoChange(null);
     setClarifications([]);
@@ -271,13 +299,43 @@ export function FoodPage() {
 
       {/* Meal Composer */}
       <Card className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold">Log a meal</h2>
-              {draftEstimate && (
-                <Button variant="ghost" className="min-h-8 px-2 text-xs" onClick={resetComposer}>
-                  Clear
-                </Button>
-              )}
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-full bg-black/5 p-0.5 dark:bg-white/10" role="tablist" aria-label="Logging mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={logMode === "ai"}
+                    onClick={() => setLogMode("ai")}
+                    className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                      logMode === "ai"
+                        ? "bg-pine text-white shadow-sm dark:bg-emerald-300 dark:text-neutral-950"
+                        : "text-rock hover:text-neutral-900 dark:hover:text-white"
+                    }`}
+                  >
+                    Log with AI
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={logMode === "manual"}
+                    onClick={() => setLogMode("manual")}
+                    className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                      logMode === "manual"
+                        ? "bg-pine text-white shadow-sm dark:bg-emerald-300 dark:text-neutral-950"
+                        : "text-rock hover:text-neutral-900 dark:hover:text-white"
+                    }`}
+                  >
+                    Log manually
+                  </button>
+                </div>
+                {logMode === "ai" && draftEstimate && (
+                  <Button variant="ghost" className="min-h-8 px-2 text-xs" onClick={resetComposer}>
+                    Clear
+                  </Button>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-1.5">
@@ -308,6 +366,46 @@ export function FoodPage() {
               onSelectToEdit={handleSelectPresetToEdit}
             />
 
+            {logMode === "manual" ? (
+              <div className="space-y-3">
+                <input
+                  type="text"
+                  className={`${inputClass} py-2.5 text-sm`}
+                  placeholder='What did you eat? e.g. "Quest chocolate protein bar"'
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-rock">Calories</span>
+                    <NumberInput value={manualKcal} onChange={setManualKcal} suffix="kcal" integer allowEmpty />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-rock">Protein (opt)</span>
+                    <NumberInput value={manualProtein} onChange={setManualProtein} suffix="g" allowEmpty />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-rock">Carbs (opt)</span>
+                    <NumberInput value={manualCarbs} onChange={setManualCarbs} suffix="g" allowEmpty />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-rock">Fat (opt)</span>
+                    <NumberInput value={manualFat} onChange={setManualFat} suffix="g" allowEmpty />
+                  </div>
+                </div>
+                {saveEntry.isError && <p className="text-xs text-ember">{saveEntry.error.message}</p>}
+                <div className="flex justify-end">
+                  <Button
+                    className="min-h-10 px-4 text-xs"
+                    disabled={saveEntry.isPending || !description.trim() || manualKcal == null || manualKcal < 0}
+                    onClick={handleLogManual}
+                  >
+                    {saveEntry.isPending ? "Saving…" : "Save meal"}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <>
             <textarea
               rows={3}
               className={`${inputClass} py-2.5 text-sm`}
@@ -584,6 +682,8 @@ export function FoodPage() {
                   </Button>
                 </div>
               </div>
+            )}
+              </>
             )}
           </Card>
 
