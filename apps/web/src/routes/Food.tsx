@@ -6,15 +6,16 @@ import {
   type MealType,
 } from "@trailblazer/shared";
 import { useEffect, useRef, useState } from "react";
+import { FoodEntryRow } from "../components/FoodEntryRow";
 import { FoodPresetsPicker } from "../components/FoodPresetsPicker";
 import { Badge, Button, Card, inputClass, NumberInput } from "../components/ui";
 import { maybeNotifyCalorieLimit } from "../lib/notifications";
 import {
   localIsoDate,
   shiftIsoDate,
-  useDeleteFoodEntry,
   useEstimateFood,
   useFoodPresets,
+  useLogFoodAsync,
   useNutritionDay,
   useSaveFoodEntry,
   useSpeechDictation,
@@ -64,8 +65,8 @@ export function FoodPage() {
   const dayQuery = useNutritionDay(date);
   const presetsQuery = useFoodPresets(meal, presetSearch);
   const estimateMut = useEstimateFood();
+  const logAsync = useLogFoodAsync();
   const saveEntry = useSaveFoodEntry();
-  const deleteEntry = useDeleteFoodEntry();
 
   const dictation = useSpeechDictation((transcript) => {
     setDescription((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
@@ -106,17 +107,19 @@ export function FoodPage() {
     setPhotoPreview(file ? URL.createObjectURL(file) : null);
   };
 
-  const handleEstimate = async () => {
+  const handleLogAsync = async () => {
     if (!description.trim() && !photoFile) return;
-    setSelectedPreset(null);
-    setPortionScale(1);
-    setClarifications([]);
-    const res = await estimateMut.mutateAsync({
+    const eatenAt = date === today ? new Date().toISOString() : `${date}T12:00:00.000Z`;
+    await logAsync.mutateAsync({
       description,
       meal,
       photo: photoFile,
+      eatenAt,
     });
-    applyEstimateResult(res);
+    setDescription("");
+    handlePhotoChange(null);
+    setSelectedPreset(null);
+    setDraftEstimate(null);
   };
 
   const handleQuickLogPreset = async (preset: FoodPresetDto) => {
@@ -389,13 +392,14 @@ export function FoodPage() {
               />
               <Button
                 className="ml-auto min-h-10 px-4 text-xs"
-                disabled={estimateMut.isPending || (!description.trim() && !photoFile)}
-                onClick={handleEstimate}
+                disabled={logAsync.isPending || (!description.trim() && !photoFile)}
+                onClick={handleLogAsync}
               >
-                {estimateMut.isPending ? "Estimating…" : "Estimate calories"}
+                {logAsync.isPending ? "Adding…" : "Log meal"}
               </Button>
             </div>
 
+            {logAsync.isError && <p className="text-xs text-ember">{logAsync.error.message}</p>}
             {estimateMut.isError && <p className="text-xs text-ember">{estimateMut.error.message}</p>}
 
             {/* Estimate result + optional clarification loop */}
@@ -603,39 +607,7 @@ export function FoodPage() {
           ) : (
             <ul className="divide-y divide-black/10 dark:divide-white/10">
               {day.entries.map((entry) => (
-                <li key={entry.id} className="flex items-start gap-3 py-2.5">
-                  {entry.photoKey && (
-                    <img
-                      src={`/api/food/photo/${entry.photoKey.replace(/^food\//, "")}`}
-                      alt=""
-                      className="h-14 w-14 shrink-0 rounded-lg object-cover"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-1.5">
-                      {entry.meal && <Badge>{MEAL_LABELS[entry.meal]}</Badge>}
-                      <span className="text-sm font-semibold">{Math.round(entry.kcal)} kcal</span>
-                      {entry.kcalMin != null && entry.kcalMax != null && (
-                        <span className="text-[11px] text-rock">
-                          ({Math.round(entry.kcalMin)}–{Math.round(entry.kcalMax)})
-                        </span>
-                      )}
-                    </div>
-                    <p className="truncate text-xs text-neutral-700 dark:text-neutral-300">{entry.description}</p>
-                    <p className="text-[11px] text-rock">
-                      P {entry.proteinG}g · C {entry.carbsG}g · F {entry.fatG}g
-                    </p>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    className="min-h-8 px-2 text-xs text-rock hover:text-ember"
-                    disabled={deleteEntry.isPending}
-                    onClick={() => deleteEntry.mutate(entry.id)}
-                    aria-label="Delete meal"
-                  >
-                    ✕
-                  </Button>
-                </li>
+                <FoodEntryRow key={entry.id} entry={entry} />
               ))}
             </ul>
           )}

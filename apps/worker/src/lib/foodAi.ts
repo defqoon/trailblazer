@@ -211,15 +211,21 @@ async function callGemini(
     });
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const res = await fetchFn(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    signal: AbortSignal.timeout(25_000),
     body: JSON.stringify({
       system_instruction: { parts: [{ text: buildSystemPrompt(input.uncertaintyThresholdKcal) }] },
       contents: [{ role: "user", parts }],
       generationConfig: {
         temperature: 0.2,
+        maxOutputTokens: 1200,
+        thinkingConfig: { thinkingLevel: "low" },
         responseMimeType: "application/json",
         responseSchema: GEMINI_RESPONSE_SCHEMA,
       },
@@ -282,11 +288,15 @@ export async function transcribeFoodAudioWithAi(
 ): Promise<TranscribeFoodAudioResult> {
   if (!env.GEMINI_API_KEY) throw new AiNotConfiguredError();
   const model = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
   const res = await fetchFn(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      "x-goog-api-key": env.GEMINI_API_KEY,
+    },
+    signal: AbortSignal.timeout(25_000),
     body: JSON.stringify({
       contents: [
         {
@@ -306,6 +316,8 @@ export async function transcribeFoodAudioWithAi(
       ],
       generationConfig: {
         temperature: 0,
+        maxOutputTokens: 512,
+        thinkingConfig: { thinkingLevel: "low" },
       },
     }),
   });

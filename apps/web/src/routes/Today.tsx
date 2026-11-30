@@ -142,7 +142,19 @@ export function TodayPage() {
                       </span>
                     </div>
                     <span className="shrink-0 text-xs font-semibold">
-                      {Math.round(entry.kcal)} kcal
+                      {entry.status === "estimating" ? (
+                        <span className="animate-pulse font-medium text-pine dark:text-emerald-300">Estimating…</span>
+                      ) : entry.status === "needs_info" ? (
+                        <Link to="/food" className="text-ember hover:underline">
+                          Needs info
+                        </Link>
+                      ) : entry.status === "error" ? (
+                        <Link to="/food" className="text-ember hover:underline">
+                          Failed
+                        </Link>
+                      ) : (
+                        `${Math.round(entry.kcal)} kcal`
+                      )}
                     </span>
                   </li>
                 ))}

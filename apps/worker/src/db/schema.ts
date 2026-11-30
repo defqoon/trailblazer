@@ -198,6 +198,10 @@ export const foodEntries = sqliteTable(
     carbsG: real("carbs_g").notNull(),
     fatG: real("fat_g").notNull(),
     confidence: text("confidence"),
+    status: text("status", { enum: ["estimating", "needs_info", "done", "error"] })
+      .notNull()
+      .default("done"),
+    estimationMeta: text("estimation_meta", { mode: "json" }),
     userCorrected: integer("user_corrected", { mode: "boolean" }).notNull().default(false),
     createdAt: createdAt(),
   },
