@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv, Env, Job } from "./env";
+import { loadTokens, stravaConfigured, syncRecentStravaActivities } from "./integrations/strava";
 import { requireAccess } from "./lib/access";
 import { foodRoutes, processFoodEstimationJob } from "./routes/food";
 import { healthRoutes } from "./routes/health";
@@ -37,9 +38,13 @@ app.onError((err, c) => {
 export default {
   fetch: app.fetch,
 
-  async scheduled(controller: ScheduledController, _env: Env, _ctx: ExecutionContext) {
+  async scheduled(controller: ScheduledController, env: Env, _ctx: ExecutionContext) {
     switch (controller.cron) {
-      case "0 * * * *": // Garmin pull (milestone 6)
+      case "0 * * * *": // Hourly Strava activity sync
+        if (stravaConfigured(env) && (await loadTokens(env).catch(() => null))) {
+          await syncRecentStravaActivities(env, 3).catch((e) => console.error("Hourly Strava sync failed", e));
+        }
+        break;
       case "15 */6 * * *": // Renpho pull (milestone 6)
       case "0 3 * * *": // plan adaptation (milestone 8)
         console.log("cron not yet implemented", controller.cron);

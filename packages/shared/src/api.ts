@@ -116,6 +116,7 @@ export interface NutritionDayWorkoutDto {
   name: string;
   sport: string;
   movingTimeS: number;
+  distanceM: number;
   kcal: number;
   estimated: boolean;
 }
@@ -127,6 +128,8 @@ export interface NutritionDayDto {
   totals: DayTotals;
   remainingKcal: number;
   alertTriggered: boolean;
+  steps: number | null;
+  stepsUpdatedAt: string | null;
   workouts: NutritionDayWorkoutDto[];
   plannedToday: Array<{ id: number; title: string; sport: string; durationMin: number; status: WorkoutStatus }>;
   entries: FoodEntryDto[];

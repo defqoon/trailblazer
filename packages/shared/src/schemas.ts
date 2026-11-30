@@ -299,6 +299,8 @@ export const nutritionSettingsSchema = z.object({
   dexaLeanMassKg: z.number().min(20).max(150).nullable().default(null),
   /** Trigger follow-up questions when kcalMax - kcalMin exceeds this delta. */
   uncertaintyThresholdKcal: z.number().int().min(50).max(1000).default(200),
+  /** Daily step count target shown in the Steps visual on Today. */
+  dailyStepGoal: z.number().int().min(1000).max(50000).default(10000),
   calorieAlertEnabled: z.boolean().default(true),
   calorieAlertPct: z.number().int().min(50).max(100).default(85),
   weighInReminderEnabled: z.boolean().default(true),
