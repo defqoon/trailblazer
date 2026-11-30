@@ -95,6 +95,27 @@ const foodLogAsyncSchema = z.object({
   date: z.iso.date().optional(),
 });
 
+const MAX_ESTIMATE_ATTEMPTS = 3;
+const RETRY_DELAYS_S = [15, 45] as const;
+
+function isRetryableAiError(err: unknown): boolean {
+  if (err instanceof GeminiApiError) {
+    return err.status === 429 || err.status === 500 || err.status === 502 || err.status === 503 || err.status === 504;
+  }
+  if (err instanceof Error) {
+    return err.name === "AbortError" || err.name === "TimeoutError" || /timeout|network|fetch failed/i.test(err.message);
+  }
+  return false;
+}
+
+function friendlyAiError(err: unknown): string {
+  if (err instanceof GeminiApiError) {
+    if (err.status === 503) return "Gemini is temporarily overloaded (503). Enter calories manually or retry.";
+    if (err.status === 429) return "Gemini rate limit reached (429). Enter calories manually or retry later.";
+  }
+  return err instanceof Error ? err.message : "Food estimation failed";
+}
+
 async function runAsyncFoodEstimation(
   env: Env,
   entryId: number,
@@ -103,10 +124,17 @@ async function runAsyncFoodEstimation(
     meal?: MealType | null;
     photoKey?: string | null;
     clarifications?: FoodClarificationTurn[];
+    attempt?: number;
   },
 ): Promise<void> {
   const db = getDb(env.DB);
   const model = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+  const attempt = params.attempt ?? 1;
+
+  // Bail out if the entry was deleted or the user already entered calories manually.
+  const current = await db.select().from(foodEntries).where(eq(foodEntries.id, entryId)).get();
+  if (!current || current.userCorrected || current.status === "done") return;
+
   let imageBase64: string | null = null;
   let imageMediaType: "image/jpeg" | "image/png" | "image/webp" | null = null;
 
@@ -141,6 +169,10 @@ async function runAsyncFoodEstimation(
       status: "ok",
     });
 
+    // Re-check in case user manually edited while Gemini was in flight.
+    const latest = await db.select().from(foodEntries).where(eq(foodEntries.id, entryId)).get();
+    if (!latest || latest.userCorrected) return;
+
     const est = result.estimate;
     const status = est.needsClarification ? "needs_info" : "done";
     const meta: FoodEstimationMeta = {
@@ -148,6 +180,9 @@ async function runAsyncFoodEstimation(
       clarifications: params.clarifications ?? [],
       notes: est.notes,
       error: null,
+      attempt,
+      maxAttempts: MAX_ESTIMATE_ATTEMPTS,
+      nextRetryAt: null,
     };
 
     const descFallback =
@@ -176,15 +211,59 @@ async function runAsyncFoodEstimation(
       model,
       status: isRateLimited ? "rate_limited" : "error",
     });
+
+    // Exponential backoff via Cloudflare Queue up to 3 total attempts on transient errors (503, 429, 5xx, timeout).
+    if (attempt < MAX_ESTIMATE_ATTEMPTS && isRetryableAiError(err) && env.JOBS) {
+      const delaySeconds = RETRY_DELAYS_S[attempt - 1] ?? 45;
+      const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString();
+      try {
+        await env.JOBS.send(
+          { kind: "food.estimate", entryId, attempt: attempt + 1 },
+          { delaySeconds },
+        );
+        const retryMeta: FoodEstimationMeta = {
+          clarifications: params.clarifications ?? [],
+          attempt,
+          maxAttempts: MAX_ESTIMATE_ATTEMPTS,
+          nextRetryAt,
+          error: `Gemini busy — retrying automatically (attempt ${attempt + 1}/${MAX_ESTIMATE_ATTEMPTS})…`,
+        };
+        await db
+          .update(foodEntries)
+          .set({ status: "estimating", estimationMeta: retryMeta })
+          .where(eq(foodEntries.id, entryId));
+        return;
+      } catch {
+        /* fall through to error state if queue enqueue fails */
+      }
+    }
+
     const meta: FoodEstimationMeta = {
       clarifications: params.clarifications ?? [],
-      error: err instanceof Error ? err.message : "Food estimation failed",
+      attempt,
+      maxAttempts: MAX_ESTIMATE_ATTEMPTS,
+      nextRetryAt: null,
+      error: friendlyAiError(err),
     };
     await db
       .update(foodEntries)
       .set({ status: "error", estimationMeta: meta })
       .where(eq(foodEntries.id, entryId));
   }
+}
+
+/** Queue consumer entrypoint for delayed exponential retries. */
+export async function processFoodEstimationJob(env: Env, entryId: number, attempt: number): Promise<void> {
+  const row = await getDb(env.DB).select().from(foodEntries).where(eq(foodEntries.id, entryId)).get();
+  if (!row || row.userCorrected || row.status === "done") return;
+  const prevMeta = (row.estimationMeta as FoodEstimationMeta | null) ?? {};
+  await runAsyncFoodEstimation(env, row.id, {
+    description: row.description,
+    meal: (row.meal as MealType | null) ?? null,
+    photoKey: row.photoKey,
+    clarifications: prevMeta.clarifications ?? [],
+    attempt,
+  });
 }
 
 function scheduleBackground(c: { executionCtx: { waitUntil(promise: Promise<unknown>): void } }, p: Promise<unknown>) {
@@ -366,6 +445,7 @@ foodRoutes.patch("/food/entries/:id", async (c) => {
   const existing = await db.select().from(foodEntries).where(eq(foodEntries.id, id)).get();
   if (!existing) return c.json({ error: "Entry not found" }, 404);
 
+  const prevMeta = (existing.estimationMeta as FoodEstimationMeta | null) ?? {};
   const [updated] = await db
     .update(foodEntries)
     .set({
@@ -379,6 +459,8 @@ foodRoutes.patch("/food/entries/:id", async (c) => {
       ...(d.proteinG !== undefined ? { proteinG: Math.round(d.proteinG * 10) / 10 } : {}),
       ...(d.carbsG !== undefined ? { carbsG: Math.round(d.carbsG * 10) / 10 } : {}),
       ...(d.fatG !== undefined ? { fatG: Math.round(d.fatG * 10) / 10 } : {}),
+      status: "done",
+      estimationMeta: { ...prevMeta, followUpQuestions: [], error: null, nextRetryAt: null },
       userCorrected: true,
     })
     .where(eq(foodEntries.id, id))

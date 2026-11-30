@@ -239,6 +239,9 @@ export interface FoodEstimationMeta {
   clarifications?: FoodClarificationTurn[];
   notes?: string;
   error?: string | null;
+  attempt?: number;
+  maxAttempts?: number;
+  nextRetryAt?: string | null;
 }
 
 export const foodEstimateRequestSchema = z.object({

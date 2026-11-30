@@ -1,7 +1,13 @@
 import type { FoodClarificationTurn, FoodEntryDto, MealType } from "@trailblazer/shared";
 import { useState } from "react";
-import { useAcceptFoodEntry, useClarifyFoodEntry, useDeleteFoodEntry, useRetryFoodEntry } from "../lib/nutrition";
-import { Badge, Button, inputClass } from "./ui";
+import {
+  useAcceptFoodEntry,
+  useClarifyFoodEntry,
+  useDeleteFoodEntry,
+  useRetryFoodEntry,
+  useUpdateFoodEntry,
+} from "../lib/nutrition";
+import { Badge, Button, inputClass, NumberInput } from "./ui";
 
 const MEAL_LABELS: Record<MealType, string> = {
   breakfast: "Breakfast",
@@ -13,15 +19,50 @@ const MEAL_LABELS: Record<MealType, string> = {
 
 export function FoodEntryRow({ entry }: { entry: FoodEntryDto }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [editing, setEditing] = useState(false);
+  const [kcal, setKcal] = useState<number | null>(entry.kcal || null);
+  const [proteinG, setProteinG] = useState<number | null>(entry.proteinG || null);
+  const [carbsG, setCarbsG] = useState<number | null>(entry.carbsG || null);
+  const [fatG, setFatG] = useState<number | null>(entry.fatG || null);
+
   const clarify = useClarifyFoodEntry();
   const retry = useRetryFoodEntry();
   const accept = useAcceptFoodEntry();
+  const update = useUpdateFoodEntry();
   const del = useDeleteFoodEntry();
 
   const isEstimating = entry.status === "estimating";
   const needsInfo = entry.status === "needs_info";
   const isError = entry.status === "error";
   const questions = entry.estimationMeta?.followUpQuestions ?? [];
+  const retryingAttempt =
+    isEstimating && entry.estimationMeta?.attempt && entry.estimationMeta.attempt >= 1
+      ? entry.estimationMeta.attempt + 1
+      : null;
+
+  const startEditing = () => {
+    setKcal(entry.kcal > 0 ? Math.round(entry.kcal) : null);
+    setProteinG(entry.proteinG > 0 ? entry.proteinG : null);
+    setCarbsG(entry.carbsG > 0 ? entry.carbsG : null);
+    setFatG(entry.fatG > 0 ? entry.fatG : null);
+    setEditing(true);
+  };
+
+  const handleSaveManual = async () => {
+    if (kcal == null || kcal < 0) return;
+    await update.mutateAsync({
+      id: entry.id,
+      patch: {
+        kcal,
+        kcalMin: null,
+        kcalMax: null,
+        proteinG: proteinG ?? 0,
+        carbsG: carbsG ?? 0,
+        fatG: fatG ?? 0,
+      },
+    });
+    setEditing(false);
+  };
 
   const handleSubmitClarification = async () => {
     const payload: FoodClarificationTurn[] = questions
@@ -35,7 +76,7 @@ export function FoodEntryRow({ entry }: { entry: FoodEntryDto }) {
   const containerClass =
     needsInfo || isError
       ? "my-1.5 space-y-2.5 rounded-xl border border-ember/50 bg-ember/[0.05] p-3"
-      : "py-2.5";
+      : "space-y-2 py-2.5";
 
   return (
     <li className={containerClass}>
@@ -52,7 +93,9 @@ export function FoodEntryRow({ entry }: { entry: FoodEntryDto }) {
             {entry.meal && <Badge>{MEAL_LABELS[entry.meal]}</Badge>}
             {isEstimating ? (
               <span className="inline-flex animate-pulse items-center rounded-full bg-pine/10 px-2 py-0.5 text-[11px] font-medium text-pine dark:bg-emerald-300/15 dark:text-emerald-200">
-                Estimating…
+                {retryingAttempt
+                  ? `Retrying (${retryingAttempt}/${entry.estimationMeta?.maxAttempts ?? 3})…`
+                  : "Estimating…"}
               </span>
             ) : isError ? (
               <span className="inline-flex items-center rounded-full bg-ember/15 px-2 py-0.5 text-[11px] font-semibold text-ember">
@@ -63,9 +106,7 @@ export function FoodEntryRow({ entry }: { entry: FoodEntryDto }) {
                 <span className="inline-flex items-center rounded-full bg-ember/15 px-2 py-0.5 text-[11px] font-semibold text-ember">
                   Needs more info
                 </span>
-                <span className="text-xs font-semibold text-ember">
-                  ~{Math.round(entry.kcal)} kcal
-                </span>
+                <span className="text-xs font-semibold text-ember">~{Math.round(entry.kcal)} kcal</span>
                 {entry.kcalMin != null && entry.kcalMax != null && (
                   <span className="text-[11px] text-ember/80">
                     ({Math.round(entry.kcalMin)}–{Math.round(entry.kcalMax)})
@@ -86,6 +127,10 @@ export function FoodEntryRow({ entry }: { entry: FoodEntryDto }) {
 
           <p className="text-xs text-neutral-800 dark:text-neutral-200">{entry.description}</p>
 
+          {isEstimating && entry.estimationMeta?.error && (
+            <p className="text-[11px] text-rock">{entry.estimationMeta.error}</p>
+          )}
+
           {!isEstimating && !isError && (
             <p className="text-[11px] text-rock">
               P {entry.proteinG}g · C {entry.carbsG}g · F {entry.fatG}g
@@ -93,19 +138,68 @@ export function FoodEntryRow({ entry }: { entry: FoodEntryDto }) {
           )}
         </div>
 
-        <Button
-          variant="ghost"
-          className="min-h-8 px-2 text-xs text-rock hover:text-ember"
-          disabled={del.isPending}
-          onClick={() => del.mutate(entry.id)}
-          aria-label="Delete meal"
-        >
-          ✕
-        </Button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {!editing && (
+            <Button
+              variant="ghost"
+              className="min-h-8 px-2 text-xs text-rock"
+              onClick={startEditing}
+              aria-label="Edit calories"
+            >
+              Edit
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            className="min-h-8 px-2 text-xs text-rock hover:text-ember"
+            disabled={del.isPending}
+            onClick={() => del.mutate(entry.id)}
+            aria-label="Delete meal"
+          >
+            ✕
+          </Button>
+        </div>
       </div>
 
+      {/* Inline manual calorie & macro editor */}
+      {editing && (
+        <div className="space-y-2 rounded-xl border border-black/10 bg-white/80 p-2.5 dark:border-white/10 dark:bg-neutral-900/80">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="space-y-1">
+              <span className="text-[11px] text-rock">Calories</span>
+              <NumberInput value={kcal} onChange={setKcal} suffix="kcal" integer />
+            </div>
+            <div className="space-y-1">
+              <span className="text-[11px] text-rock">Protein (opt)</span>
+              <NumberInput value={proteinG} onChange={setProteinG} suffix="g" allowEmpty />
+            </div>
+            <div className="space-y-1">
+              <span className="text-[11px] text-rock">Carbs (opt)</span>
+              <NumberInput value={carbsG} onChange={setCarbsG} suffix="g" allowEmpty />
+            </div>
+            <div className="space-y-1">
+              <span className="text-[11px] text-rock">Fat (opt)</span>
+              <NumberInput value={fatG} onChange={setFatG} suffix="g" allowEmpty />
+            </div>
+          </div>
+          {update.isError && <p className="text-xs text-ember">{update.error.message}</p>}
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" className="min-h-8 px-3 text-xs" onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+            <Button
+              className="min-h-8 px-3 text-xs"
+              disabled={update.isPending || kcal == null}
+              onClick={handleSaveManual}
+            >
+              {update.isPending ? "Saving…" : "Save calories"}
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Red Needs-More-Info follow-up questions */}
-      {needsInfo && questions.length > 0 && (
+      {needsInfo && !editing && questions.length > 0 && (
         <div className="space-y-2 border-t border-ember/20 pt-2.5">
           {questions.map((q) => (
             <div key={q.id} className="space-y-1.5">
@@ -157,18 +251,23 @@ export function FoodEntryRow({ entry }: { entry: FoodEntryDto }) {
         </div>
       )}
 
-      {/* Red Error + Retry */}
-      {isError && (
+      {/* Red Error + Manual Entry / Retry */}
+      {isError && !editing && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ember/20 pt-2 text-xs">
           <span className="text-ember">{entry.estimationMeta?.error || "Could not estimate calories."}</span>
-          <Button
-            variant="danger"
-            className="min-h-8 px-3 text-xs"
-            disabled={retry.isPending}
-            onClick={() => retry.mutate(entry.id)}
-          >
-            {retry.isPending ? "Retrying…" : "Retry"}
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button variant="secondary" className="min-h-8 px-3 text-xs" onClick={startEditing}>
+              Enter calories
+            </Button>
+            <Button
+              variant="danger"
+              className="min-h-8 px-3 text-xs"
+              disabled={retry.isPending}
+              onClick={() => retry.mutate(entry.id)}
+            >
+              {retry.isPending ? "Retrying…" : "Retry"}
+            </Button>
+          </div>
         </div>
       )}
     </li>
