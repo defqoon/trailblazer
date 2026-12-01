@@ -1,21 +1,26 @@
 import {
+  addDays,
   athleteProfileSchema,
   buildPlan,
   goalSchema,
   goalTotals,
+  injuryCreateSchema,
+  injuryUpdateSchema,
   planRequestSchema,
-  workoutStatusSchema,
+  weekUpdateSchema,
+  workoutCreateSchema,
+  workoutUpdateSchema,
   type AthleteProfile,
   type CurrentPlanDto,
   type Goal,
+  type InjuryDto,
   type PlanSummary,
   type WeekDto,
   type WorkoutDto,
 } from "@trailblazer/shared";
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
-import { z } from "zod";
-import { athleteProfile, goals, plannedWorkouts, plans, planWeeks } from "../db/schema";
+import { athleteProfile, goals, plannedWorkouts, plans, planWeeks, trainingInjuries } from "../db/schema";
 import type { AppEnv } from "../env";
 import { getDb } from "../lib/db";
 import { parseBody } from "../lib/validate";
@@ -31,11 +36,65 @@ async function loadProfile(d1: D1Database): Promise<AthleteProfile | null> {
   return parsed.success ? parsed.data : null;
 }
 
+export function toWorkoutDto(w: typeof plannedWorkouts.$inferSelect): WorkoutDto {
+  return {
+    id: w.id,
+    date: w.date,
+    sport: w.sport as WorkoutDto["sport"],
+    type: w.type as WorkoutDto["type"],
+    title: w.title,
+    durationMin: w.durationMin,
+    distanceKm: w.distanceKm,
+    verticalM: w.verticalM,
+    intensity: w.intensity,
+    description: w.description,
+    steps: w.steps as WorkoutDto["steps"],
+    key: w.key,
+    status: w.status,
+  };
+}
+
+export function toInjuryDto(row: typeof trainingInjuries.$inferSelect): InjuryDto {
+  return {
+    id: row.id,
+    bodyPart: row.bodyPart,
+    severity: row.severity,
+    status: row.status,
+    restrictions: row.restrictions,
+    notes: row.notes,
+    reportedAt: row.reportedAt,
+    resolvedAt: row.resolvedAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+async function listInjuries(d1: D1Database): Promise<InjuryDto[]> {
+  const rows = await getDb(d1).select().from(trainingInjuries).orderBy(desc(trainingInjuries.id));
+  const statusOrder: Record<InjuryDto["status"], number> = { active: 0, monitoring: 1, resolved: 2 };
+  return rows
+    .map(toInjuryDto)
+    .sort((a, b) => statusOrder[a.status] - statusOrder[b.status] || b.id - a.id);
+}
+
+/** Find the plan_weeks row in `planId` whose [weekStart, weekStart+7) contains `date`. */
+export async function findWeekForDate(d1: D1Database, planId: number, date: string) {
+  const weeks = await getDb(d1)
+    .select()
+    .from(planWeeks)
+    .where(eq(planWeeks.planId, planId))
+    .orderBy(asc(planWeeks.weekStart));
+  return weeks.find((w) => date >= w.weekStart && date < addDays(w.weekStart, 7)) ?? null;
+}
+
 planRoutes.get("/plan/current", async (c) => {
   const db = getDb(c.env.DB);
-  const profile = await loadProfile(c.env.DB);
-  const plan = await db.select().from(plans).where(eq(plans.status, "active")).orderBy(desc(plans.id)).get();
-  if (!plan) return c.json({ plan: null, goal: null, weeks: [], profile } satisfies CurrentPlanDto);
+  const [profile, injuries, plan] = await Promise.all([
+    loadProfile(c.env.DB),
+    listInjuries(c.env.DB),
+    db.select().from(plans).where(eq(plans.status, "active")).orderBy(desc(plans.id)).get(),
+  ]);
+  if (!plan) return c.json({ plan: null, goal: null, weeks: [], injuries, profile } satisfies CurrentPlanDto);
 
   const goal = await db.select().from(goals).where(eq(goals.id, plan.goalId)).get();
   const weekRows = await db.select().from(planWeeks).where(eq(planWeeks.planId, plan.id)).orderBy(asc(planWeeks.weekStart));
@@ -50,21 +109,7 @@ planRoutes.get("/plan/current", async (c) => {
   const byWeek = new Map<number, WorkoutDto[]>();
   for (const w of workoutRows) {
     const list = byWeek.get(w.planWeekId) ?? [];
-    list.push({
-      id: w.id,
-      date: w.date,
-      sport: w.sport as WorkoutDto["sport"],
-      type: w.type as WorkoutDto["type"],
-      title: w.title,
-      durationMin: w.durationMin,
-      distanceKm: w.distanceKm,
-      verticalM: w.verticalM,
-      intensity: w.intensity,
-      description: w.description,
-      steps: w.steps as WorkoutDto["steps"],
-      key: w.key,
-      status: w.status,
-    });
+    list.push(toWorkoutDto(w));
     byWeek.set(w.planWeekId, list);
   }
 
@@ -79,6 +124,9 @@ planRoutes.get("/plan/current", async (c) => {
     targetLongMin: w.targetLongMin,
     sports: w.sports as WeekDto["sports"],
     notes: w.notes ? w.notes.split("\n") : [],
+    constraintTag: w.constraintTag ?? null,
+    maxHours: w.maxHours ?? null,
+    constraintNote: w.constraintNote ?? "",
     workouts: byWeek.get(w.id) ?? [],
   }));
 
@@ -86,6 +134,7 @@ planRoutes.get("/plan/current", async (c) => {
     plan: { id: plan.id, startDate: plan.startDate, createdAt: plan.createdAt, summary: plan.summary as PlanSummary },
     goal: goal ? toGoalDto(goal) : null,
     weeks,
+    injuries,
     profile,
   } satisfies CurrentPlanDto);
 });
@@ -207,18 +256,214 @@ planRoutes.delete("/plan/current", async (c) => {
   return c.json({ ok: true });
 });
 
+planRoutes.patch("/plan/weeks/:weekId", async (c) => {
+  const weekId = Number(c.req.param("weekId"));
+  if (!Number.isInteger(weekId)) return c.json({ error: "bad weekId" }, 400);
+  const body = await parseBody(c, weekUpdateSchema);
+  if (!body.ok) return body.res;
+
+  const db = getDb(c.env.DB);
+  const existing = await db.select().from(planWeeks).where(eq(planWeeks.id, weekId)).get();
+  if (!existing) return c.json({ error: "not found" }, 404);
+
+  const patch = body.data;
+  const set: Partial<typeof planWeeks.$inferInsert> = {};
+  if (patch.targetHours !== undefined) set.targetHours = patch.targetHours;
+  if (patch.targetVerticalM !== undefined) set.targetVerticalM = patch.targetVerticalM;
+  if (patch.targetLongMin !== undefined) set.targetLongMin = patch.targetLongMin;
+  if (patch.isRecovery !== undefined) set.isRecovery = patch.isRecovery;
+  if (patch.constraintTag !== undefined) set.constraintTag = patch.constraintTag;
+  if (patch.maxHours !== undefined) set.maxHours = patch.maxHours;
+  if (patch.constraintNote !== undefined) set.constraintNote = patch.constraintNote;
+  if (patch.notes !== undefined) set.notes = patch.notes.join("\n");
+
+  if (Object.keys(set).length > 0) {
+    await db.update(planWeeks).set(set).where(eq(planWeeks.id, weekId));
+  }
+  return c.json({ ok: true });
+});
+
+planRoutes.post("/plan/weeks/:weekId/workouts", async (c) => {
+  const weekId = Number(c.req.param("weekId"));
+  if (!Number.isInteger(weekId)) return c.json({ error: "bad weekId" }, 400);
+  const body = await parseBody(c, workoutCreateSchema);
+  if (!body.ok) return body.res;
+
+  const db = getDb(c.env.DB);
+  const week = await db.select().from(planWeeks).where(eq(planWeeks.id, weekId)).get();
+  if (!week) return c.json({ error: "week not found" }, 404);
+
+  const targetWeek = await findWeekForDate(c.env.DB, week.planId, body.data.date);
+  if (!targetWeek) {
+    return c.json({ error: "Date falls outside the current plan's date range." }, 400);
+  }
+
+  const w = body.data;
+  const inserted = await db
+    .insert(plannedWorkouts)
+    .values({
+      planWeekId: targetWeek.id,
+      date: w.date,
+      sport: w.sport,
+      type: w.type,
+      title: w.title,
+      durationMin: w.durationMin,
+      distanceKm: w.distanceKm ?? null,
+      verticalM: w.verticalM ?? null,
+      intensity: w.intensity ?? null,
+      description: w.description,
+      steps: w.steps,
+      key: w.key,
+      status: w.status ?? "planned",
+    })
+    .returning()
+    .get();
+
+  return c.json(toWorkoutDto(inserted), 201);
+});
+
 planRoutes.patch("/workouts/:id", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id)) return c.json({ error: "bad id" }, 400);
-  const body = await parseBody(c, z.object({ status: workoutStatusSchema }));
+  const body = await parseBody(c, workoutUpdateSchema);
   if (!body.ok) return body.res;
+
   const db = getDb(c.env.DB);
+  const existing = await db.select().from(plannedWorkouts).where(eq(plannedWorkouts.id, id)).get();
+  if (!existing) return c.json({ error: "not found" }, 404);
+
+  const patch = body.data;
+  const set: Partial<typeof plannedWorkouts.$inferInsert> = {};
+
+  if (patch.date !== undefined && patch.date !== existing.date) {
+    const currentWeek = await db.select().from(planWeeks).where(eq(planWeeks.id, existing.planWeekId)).get();
+    if (!currentWeek) return c.json({ error: "week not found" }, 404);
+    const targetWeek = await findWeekForDate(c.env.DB, currentWeek.planId, patch.date);
+    if (!targetWeek) {
+      return c.json({ error: "Date falls outside the current plan's date range." }, 400);
+    }
+    set.date = patch.date;
+    set.planWeekId = targetWeek.id;
+  }
+
+  if (patch.sport !== undefined) set.sport = patch.sport;
+  if (patch.type !== undefined) set.type = patch.type;
+  if (patch.title !== undefined) set.title = patch.title;
+  if (patch.durationMin !== undefined) set.durationMin = patch.durationMin;
+  if (patch.distanceKm !== undefined) set.distanceKm = patch.distanceKm;
+  if (patch.verticalM !== undefined) set.verticalM = patch.verticalM;
+  if (patch.intensity !== undefined) set.intensity = patch.intensity;
+  if (patch.description !== undefined) set.description = patch.description;
+  if (patch.steps !== undefined) set.steps = patch.steps;
+  if (patch.key !== undefined) set.key = patch.key;
+  if (patch.status !== undefined) set.status = patch.status;
+
+  if (Object.keys(set).length === 0) {
+    return c.json(toWorkoutDto(existing));
+  }
+
   const updated = await db
     .update(plannedWorkouts)
-    .set({ status: body.data.status })
+    .set(set)
+    .where(eq(plannedWorkouts.id, id))
+    .returning()
+    .get();
+  if (!updated) return c.json({ error: "not found" }, 404);
+  return c.json(toWorkoutDto(updated));
+});
+
+planRoutes.delete("/workouts/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "bad id" }, 400);
+  const db = getDb(c.env.DB);
+  const deleted = await db
+    .delete(plannedWorkouts)
     .where(eq(plannedWorkouts.id, id))
     .returning({ id: plannedWorkouts.id })
     .get();
+  if (!deleted) return c.json({ error: "not found" }, 404);
+  return c.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Training injuries / niggles
+// ---------------------------------------------------------------------------
+
+planRoutes.get("/injuries", async (c) => {
+  const injuries = await listInjuries(c.env.DB);
+  return c.json({ injuries });
+});
+
+planRoutes.post("/injuries", async (c) => {
+  const body = await parseBody(c, injuryCreateSchema);
+  if (!body.ok) return body.res;
+  const now = new Date().toISOString();
+  const today = now.slice(0, 10);
+  const data = body.data;
+  const inserted = await getDb(c.env.DB)
+    .insert(trainingInjuries)
+    .values({
+      bodyPart: data.bodyPart,
+      severity: data.severity,
+      status: data.status,
+      restrictions: data.restrictions,
+      notes: data.notes,
+      reportedAt: data.reportedAt ?? today,
+      resolvedAt: data.status === "resolved" ? today : null,
+      updatedAt: now,
+    })
+    .returning()
+    .get();
+  return c.json(toInjuryDto(inserted), 201);
+});
+
+planRoutes.patch("/injuries/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "bad id" }, 400);
+  const body = await parseBody(c, injuryUpdateSchema);
+  if (!body.ok) return body.res;
+
+  const db = getDb(c.env.DB);
+  const existing = await db.select().from(trainingInjuries).where(eq(trainingInjuries.id, id)).get();
+  if (!existing) return c.json({ error: "not found" }, 404);
+
+  const now = new Date().toISOString();
+  const today = now.slice(0, 10);
+  const patch = body.data;
+  const set: Partial<typeof trainingInjuries.$inferInsert> = { updatedAt: now };
+
+  if (patch.bodyPart !== undefined) set.bodyPart = patch.bodyPart;
+  if (patch.severity !== undefined) set.severity = patch.severity;
+  if (patch.restrictions !== undefined) set.restrictions = patch.restrictions;
+  if (patch.notes !== undefined) set.notes = patch.notes;
+  if (patch.reportedAt !== undefined) set.reportedAt = patch.reportedAt;
+  if (patch.status !== undefined) {
+    set.status = patch.status;
+    if (patch.status === "resolved" && existing.status !== "resolved") {
+      set.resolvedAt = today;
+    } else if (patch.status !== "resolved") {
+      set.resolvedAt = null;
+    }
+  }
+
+  const updated = await db
+    .update(trainingInjuries)
+    .set(set)
+    .where(and(eq(trainingInjuries.id, id)))
+    .returning()
+    .get();
   if (!updated) return c.json({ error: "not found" }, 404);
+  return c.json(toInjuryDto(updated));
+});
+
+planRoutes.delete("/injuries/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "bad id" }, 400);
+  const deleted = await getDb(c.env.DB)
+    .delete(trainingInjuries)
+    .where(eq(trainingInjuries.id, id))
+    .returning({ id: trainingInjuries.id })
+    .get();
+  if (!deleted) return c.json({ error: "not found" }, 404);
   return c.json({ ok: true });
 });

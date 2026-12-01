@@ -1,13 +1,18 @@
 import type {
   AthleteProfile,
+  CoachThreadContext,
   FoodEntryStatus,
   FoodEstimate,
   FoodEstimationMeta,
   FoodItem,
   Goal,
+  InjurySeverity,
+  InjuryStatus,
   MealType,
   NutritionSettings,
   Phase,
+  PlanChangeSet,
+  WeekConstraintTag,
   WorkoutStep,
   WorkoutType,
 } from "./schemas";
@@ -44,15 +49,82 @@ export interface WeekDto {
   targetLongMin: number;
   sports: Sport[];
   notes: string[];
+  constraintTag: WeekConstraintTag | null;
+  maxHours: number | null;
+  constraintNote: string;
   workouts: WorkoutDto[];
+}
+
+export interface InjuryDto {
+  id: number;
+  bodyPart: string;
+  severity: InjurySeverity;
+  status: InjuryStatus;
+  restrictions: string;
+  notes: string;
+  reportedAt: string;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string | null;
 }
 
 export interface CurrentPlanDto {
   plan: { id: number; startDate: string; createdAt: string; summary: PlanSummary } | null;
   goal: (Goal & { id: number }) | null;
   weeks: WeekDto[];
+  injuries: InjuryDto[];
   /** Last saved profile, used to prefill the wizard. */
   profile: AthleteProfile | null;
+}
+
+export interface ProposalDiffItemDto {
+  kind: "update_workout" | "create_workout" | "delete_workout" | "update_week" | "upsert_injury" | "resolve_injury";
+  title: string;
+  subtitle?: string;
+  before?: string | null;
+  after?: string | null;
+  reason?: string;
+}
+
+export interface PlanProposalDto {
+  id: number;
+  threadId: number;
+  messageId: number;
+  planId: number;
+  summary: string;
+  changes: PlanChangeSet;
+  preview: ProposalDiffItemDto[];
+  status: "pending" | "applied" | "discarded";
+  appliedAt: string | null;
+  createdAt: string;
+}
+
+export interface ChatThreadDto {
+  id: number;
+  title: string;
+  context: CoachThreadContext | null;
+  createdAt: string;
+  updatedAt: string | null;
+}
+
+export interface ChatMessageDto {
+  id: number;
+  threadId: number;
+  role: "user" | "assistant";
+  text: string;
+  proposal: PlanProposalDto | null;
+  createdAt: string;
+}
+
+export interface ChatThreadDetailDto {
+  thread: ChatThreadDto;
+  messages: ChatMessageDto[];
+}
+
+export interface CoachSendMessageResponseDto {
+  userMessage: ChatMessageDto;
+  assistantMessage: ChatMessageDto;
+  thread: ChatThreadDto;
 }
 
 export interface FoodEntryDto {

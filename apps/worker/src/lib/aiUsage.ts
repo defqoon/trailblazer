@@ -18,7 +18,7 @@ export function pacificIsoDate(now = new Date()): string {
 }
 
 export interface RecordAiUsageInput {
-  operation: "food_estimate" | "food_transcribe";
+  operation: "food_estimate" | "food_transcribe" | "coach_chat";
   model: string;
   promptTokens?: number;
   outputTokens?: number;

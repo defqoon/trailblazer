@@ -9,11 +9,17 @@ export function WorkoutCard({
   workout: w,
   showDate = false,
   onStatus,
+  onEdit,
+  onDelete,
+  onAskCoach,
   busy = false,
 }: {
   workout: W;
   showDate?: boolean;
   onStatus?: (s: WorkoutStatus) => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
+  onAskCoach?: () => void;
   busy?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -75,6 +81,25 @@ export function WorkoutCard({
               <Button variant="ghost" className="flex-1" disabled={busy} onClick={() => onStatus(skipped ? "planned" : "skipped")}>
                 {skipped ? "Undo skip" : "Skip"}
               </Button>
+            </div>
+          )}
+          {(onEdit || onAskCoach || onDelete) && (
+            <div className="flex flex-wrap gap-1.5 border-t border-black/5 pt-2 dark:border-white/5">
+              {onEdit && (
+                <Button variant="secondary" className="min-h-9 flex-1 px-2.5 text-xs" disabled={busy} onClick={onEdit}>
+                  Edit
+                </Button>
+              )}
+              {onAskCoach && (
+                <Button variant="secondary" className="min-h-9 flex-1 px-2.5 text-xs" disabled={busy} onClick={onAskCoach}>
+                  💬 Ask Coach
+                </Button>
+              )}
+              {onDelete && (
+                <Button variant="ghost" className="min-h-9 px-2.5 text-xs text-ember" disabled={busy} onClick={onDelete}>
+                  Delete
+                </Button>
+              )}
             </div>
           )}
         </div>

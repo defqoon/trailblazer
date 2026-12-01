@@ -145,43 +145,59 @@ export async function getActivityDetail(
 /** Upsert activities into D1 with a single statement. */
 export async function storeActivities(env: Env, activities: StravaActivity[]) {
   if (!activities.length) return;
-  const rows = activities.map((a) => ({
-    externalId: String(a.id),
-    startTime: a.start_date,
-    sport: sportFromStrava(a.sport_type),
-    name: a.name,
-    movingTimeS: a.moving_time,
-    elapsedTimeS: a.elapsed_time,
-    distanceM: a.distance,
-    elevationGainM: a.total_elevation_gain,
-    avgHr: a.average_heartrate ?? null,
-    maxHr: a.max_heartrate ?? null,
-    kcal:
-      a.calories && a.calories > 0
-        ? Math.round(a.calories)
-        : a.kilojoules
-          ? Math.round(a.kilojoules / 4.184 / 0.24) // ~24% gross efficiency
+  const rows = activities.map((a) => {
+    const hasDetailCalories = Boolean(a.calories && a.calories > 0);
+    const hasKilojoules = Boolean(a.kilojoules && a.kilojoules > 0);
+    return {
+      externalId: String(a.id),
+      startTime: a.start_date,
+      sport: sportFromStrava(a.sport_type),
+      name: a.name,
+      movingTimeS: a.moving_time,
+      elapsedTimeS: a.elapsed_time,
+      distanceM: a.distance,
+      elevationGainM: a.total_elevation_gain,
+      avgHr: a.average_heartrate ?? null,
+      maxHr: a.max_heartrate ?? null,
+      kcal: hasDetailCalories
+        ? Math.round(a.calories!)
+        : hasKilojoules
+          ? Math.round(a.kilojoules! / 4.184 / 0.24) // ~24% gross efficiency fallback
           : null,
-    polyline: a.map?.summary_polyline ?? null,
-  }));
+      kcalSource: hasDetailCalories ? "detail" : hasKilojoules ? "kilojoules" : null,
+      polyline: a.map?.summary_polyline ?? null,
+    };
+  });
   await env.DB.prepare(
-    `INSERT INTO activities (source, external_id, start_time, sport, name, moving_time_s, elapsed_time_s, distance_m, elevation_gain_m, avg_hr, max_hr, kcal, polyline)
+    `INSERT INTO activities (source, external_id, start_time, sport, name, moving_time_s, elapsed_time_s, distance_m, elevation_gain_m, avg_hr, max_hr, kcal, polyline, raw)
      SELECT 'strava', j.value->>'externalId', j.value->>'startTime', j.value->>'sport', j.value->>'name', j.value->>'movingTimeS',
             j.value->>'elapsedTimeS', j.value->>'distanceM', j.value->>'elevationGainM', j.value->>'avgHr', j.value->>'maxHr',
-            j.value->>'kcal', j.value->>'polyline'
+            j.value->>'kcal', j.value->>'polyline',
+            CASE WHEN j.value->>'kcalSource' IS NOT NULL THEN json_object('kcalSource', j.value->>'kcalSource') ELSE NULL END
      FROM json_each(?1) j
      WHERE true
      ON CONFLICT (source, external_id) DO UPDATE SET
        start_time = excluded.start_time, sport = excluded.sport, name = excluded.name, moving_time_s = excluded.moving_time_s,
        elapsed_time_s = excluded.elapsed_time_s, distance_m = excluded.distance_m, elevation_gain_m = excluded.elevation_gain_m,
-       avg_hr = excluded.avg_hr, max_hr = excluded.max_hr, kcal = COALESCE(excluded.kcal, activities.kcal), polyline = excluded.polyline`,
+       avg_hr = excluded.avg_hr, max_hr = excluded.max_hr,
+       kcal = CASE
+         WHEN json_extract(excluded.raw, '$.kcalSource') = 'detail' THEN excluded.kcal
+         WHEN json_extract(activities.raw, '$.kcalSource') = 'detail' THEN activities.kcal
+         ELSE COALESCE(excluded.kcal, activities.kcal)
+       END,
+       raw = CASE
+         WHEN json_extract(excluded.raw, '$.kcalSource') = 'detail' THEN excluded.raw
+         WHEN json_extract(activities.raw, '$.kcalSource') = 'detail' THEN activities.raw
+         ELSE COALESCE(excluded.raw, activities.raw)
+       END,
+       polyline = excluded.polyline`,
   )
     .bind(JSON.stringify(rows))
     .run();
 }
 
 /**
- * Pull recent Strava activities, enrich recent ones missing calories via GET /activities/{id}
+ * Pull recent Strava activities, enrich recent ones missing exact detail calories via GET /activities/{id}
  * (capped at 10 detail requests per sync to stay well under Strava's rate limit), and store in D1.
  */
 export async function syncRecentStravaActivities(
@@ -195,24 +211,22 @@ export async function syncRecentStravaActivities(
   const after = Math.floor(Date.now() / 1000) - lookbackDays * 86_400;
   const list = await listActivities(env, after, 5, fetchFn);
 
-  // Check which activities already have kcal stored in D1 so we don't re-fetch their details.
+  // Check which activities already have detail-sourced kcal in D1 so we don't re-fetch their details,
+  // while still upgrading activities that only had a kilojoules-derived estimate (e.g. Garmin running power).
   const detailCutoffMs = Date.now() - 7 * 86_400_000;
   const candidates = list
-    .filter(
-      (a) =>
-        !(a.calories && a.calories > 0) &&
-        !(a.kilojoules && a.kilojoules > 0) &&
-        Date.parse(a.start_date) >= detailCutoffMs,
-    )
+    .filter((a) => !(a.calories && a.calories > 0) && Date.parse(a.start_date) >= detailCutoffMs)
     .sort((a, b) => Date.parse(b.start_date) - Date.parse(a.start_date));
 
   if (candidates.length > 0) {
     const existing = await env.DB.prepare(
-      `SELECT external_id AS externalId FROM activities WHERE source = 'strava' AND kcal IS NOT NULL AND kcal > 0`,
+      `SELECT external_id AS externalId FROM activities
+       WHERE source = 'strava' AND kcal IS NOT NULL AND kcal > 0
+         AND json_extract(raw, '$.kcalSource') = 'detail'`,
     ).all<{ externalId: string }>();
-    const hasKcal = new Set((existing.results ?? []).map((r) => r.externalId));
+    const hasDetailKcal = new Set((existing.results ?? []).map((r) => r.externalId));
 
-    const toFetch = candidates.filter((a) => !hasKcal.has(String(a.id))).slice(0, 10);
+    const toFetch = candidates.filter((a) => !hasDetailKcal.has(String(a.id))).slice(0, 10);
     for (const item of toFetch) {
       try {
         const detail = await getActivityDetail(token, item.id, fetchFn);
@@ -220,7 +234,7 @@ export async function syncRecentStravaActivities(
           item.calories = detail.calories;
         }
       } catch {
-        /* best effort; calorie estimate fallback still works */
+        /* best effort; kilojoules or MET fallback still works */
       }
     }
   }

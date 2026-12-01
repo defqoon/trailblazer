@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { AppEnv, Env, Job } from "./env";
 import { loadTokens, stravaConfigured, syncRecentStravaActivities } from "./integrations/strava";
 import { requireAccess } from "./lib/access";
+import { coachRoutes } from "./routes/coach";
 import { foodRoutes, processFoodEstimationJob } from "./routes/food";
 import { healthRoutes } from "./routes/health";
 import { nutritionRoutes } from "./routes/nutrition";
@@ -23,6 +24,7 @@ app.get("/health", async (c) => {
 });
 
 app.route("/", planRoutes);
+app.route("/", coachRoutes);
 app.route("/", profileRoutes);
 app.route("/", stravaRoutes);
 app.route("/", healthRoutes);

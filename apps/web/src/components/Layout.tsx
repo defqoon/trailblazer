@@ -58,9 +58,23 @@ export function Layout() {
         <span className="text-lg font-semibold tracking-tight text-pine dark:text-emerald-200">
           Trailblazer
         </span>
-        <NavLink to="/settings" className="text-sm text-rock" aria-label="Settings">
-          Settings
-        </NavLink>
+        <div className="flex items-center gap-3">
+          <NavLink
+            to="/chat"
+            className={({ isActive }) =>
+              `inline-flex min-h-8 items-center gap-1 rounded-full border px-3 text-xs font-medium transition ${
+                isActive
+                  ? "border-pine bg-pine text-white"
+                  : "border-pine/30 bg-pine/5 text-pine hover:bg-pine/10"
+              }`
+            }
+          >
+            <span aria-hidden>💬</span> Coach
+          </NavLink>
+          <NavLink to="/settings" className="text-sm text-rock" aria-label="Settings">
+            Settings
+          </NavLink>
+        </div>
       </header>
       <main className="flex-1 px-4 pb-24">
         <Outlet />
