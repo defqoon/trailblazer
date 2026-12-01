@@ -1,4 +1,4 @@
-import type { Phase } from "@trailblazer/shared";
+import type { Phase, WeekConstraintTag } from "@trailblazer/shared";
 import { useLayoutEffect, useRef, useState } from "react";
 import { fmtDate, fmtDuration, fmtNumber, PHASE_LABEL } from "../lib/format";
 import { Segmented } from "./ui";
@@ -10,6 +10,7 @@ export interface ChartWeek {
   targetHours: number;
   targetVerticalM: number;
   targetLongMin: number;
+  constraintTag?: WeekConstraintTag | null;
 }
 
 type Metric = "hours" | "vertical" | "long";
@@ -140,6 +141,14 @@ export function LoadChart({
                     strokeWidth={selected ? 2 : 0}
                   />
                 )}
+                {w.constraintTag && (
+                  <circle
+                    cx={x + barW / 2}
+                    cy={Math.max(pad.top + 3, top - 4)}
+                    r={2.5}
+                    fill="var(--color-ember, #d95d39)"
+                  />
+                )}
                 {/* hit target: the full column */}
                 <rect
                   x={pad.left + i * band}
@@ -190,6 +199,7 @@ export function LoadChart({
             <div className="text-rock">
               {PHASE_LABEL[hw.phase]}
               {hw.isRecovery ? " · recovery" : ""}
+              {hw.constraintTag ? ` · ${hw.constraintTag}` : ""}
               {currentIndex === hover ? " · this week" : ""}
             </div>
             <div className="mt-0.5 font-medium">{fmtValue(value(hw, metric), metric)}</div>

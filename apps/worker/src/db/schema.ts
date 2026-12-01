@@ -68,6 +68,12 @@ export const planWeeks = sqliteTable(
     goalSportShare: real("goal_sport_share").notNull().default(1),
     /** Newline-separated coaching notes for the week. */
     notes: text("notes").notNull().default(""),
+    /** Optional user/coach week constraint (busy, travel, recovery, injury, race). */
+    constraintTag: text("constraint_tag", { enum: ["busy", "travel", "recovery", "injury", "race"] }),
+    /** Optional user/coach max hours cap for this week. */
+    maxHours: real("max_hours"),
+    /** Short note explaining this week's constraint (e.g. "Work trip Tue-Thu"). */
+    constraintNote: text("constraint_note").notNull().default(""),
   },
   (t) => [uniqueIndex("plan_weeks_plan_week").on(t.planId, t.weekStart)],
 );
@@ -217,10 +223,34 @@ export const nutritionSettings = sqliteTable("nutrition_settings", {
   updatedAt: text("updated_at"),
 });
 
+export const trainingInjuries = sqliteTable(
+  "training_injuries",
+  {
+    id: id(),
+    bodyPart: text("body_part").notNull(),
+    severity: text("severity", { enum: ["niggle", "mild", "moderate", "severe"] })
+      .notNull()
+      .default("niggle"),
+    status: text("status", { enum: ["active", "monitoring", "resolved"] })
+      .notNull()
+      .default("active"),
+    restrictions: text("restrictions").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    reportedAt: text("reported_at").notNull(),
+    resolvedAt: text("resolved_at"),
+    createdAt: createdAt(),
+    updatedAt: text("updated_at"),
+  },
+  (t) => [index("training_injuries_status").on(t.status)],
+);
+
 export const chatThreads = sqliteTable("chat_threads", {
   id: id(),
   title: text("title").notNull().default("New chat"),
+  /** Optional focus context (e.g. { weekStart?, workoutId?, injuryId? }). */
+  context: text("context", { mode: "json" }),
   createdAt: createdAt(),
+  updatedAt: text("updated_at"),
 });
 
 export const chatMessages = sqliteTable(
@@ -231,10 +261,35 @@ export const chatMessages = sqliteTable(
       .notNull()
       .references(() => chatThreads.id, { onDelete: "cascade" }),
     role: text("role", { enum: ["user", "assistant"] }).notNull(),
-    content: text("content", { mode: "json" }).notNull(), // Anthropic content blocks
+    content: text("content", { mode: "json" }).notNull(), // { text: string }
     createdAt: createdAt(),
   },
   (t) => [index("chat_messages_thread").on(t.threadId)],
+);
+
+export const planProposals = sqliteTable(
+  "plan_proposals",
+  {
+    id: id(),
+    threadId: integer("thread_id")
+      .notNull()
+      .references(() => chatThreads.id, { onDelete: "cascade" }),
+    messageId: integer("message_id")
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: "cascade" }),
+    planId: integer("plan_id")
+      .notNull()
+      .references(() => plans.id, { onDelete: "cascade" }),
+    summary: text("summary").notNull(),
+    changes: text("changes", { mode: "json" }).notNull(),
+    preview: text("preview", { mode: "json" }).notNull().default([]),
+    status: text("status", { enum: ["pending", "applied", "discarded"] })
+      .notNull()
+      .default("pending"),
+    appliedAt: text("applied_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("plan_proposals_thread").on(t.threadId)],
 );
 
 /** OAuth tokens, AES-GCM encrypted with TOKEN_ENC_KEY. */

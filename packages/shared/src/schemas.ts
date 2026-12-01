@@ -180,6 +180,157 @@ export interface PlannedWorkoutDraft {
 
 export const workoutStatusSchema = z.enum(["planned", "done", "partial", "skipped"]);
 
+export const WEEK_CONSTRAINT_TAGS = ["busy", "travel", "recovery", "injury", "race"] as const;
+export const weekConstraintTagSchema = z.enum(WEEK_CONSTRAINT_TAGS);
+export type WeekConstraintTag = z.infer<typeof weekConstraintTagSchema>;
+
+export const INJURY_SEVERITIES = ["niggle", "mild", "moderate", "severe"] as const;
+export const injurySeveritySchema = z.enum(INJURY_SEVERITIES);
+export type InjurySeverity = z.infer<typeof injurySeveritySchema>;
+
+export const INJURY_STATUSES = ["active", "monitoring", "resolved"] as const;
+export const injuryStatusSchema = z.enum(INJURY_STATUSES);
+export type InjuryStatus = z.infer<typeof injuryStatusSchema>;
+
+export const workoutTypeSchema = z.enum(WORKOUT_TYPES);
+
+export const workoutStepSchema = z.object({
+  label: z.string().trim().min(1).max(200),
+  durationMin: z.number().min(0).max(1440).nullable(),
+  repeat: z.number().int().min(1).max(100).optional(),
+  intensity: z.string().trim().max(80).default(""),
+  notes: z.string().trim().max(300).optional(),
+});
+
+export const workoutCreateSchema = z.object({
+  date: isoDate,
+  sport: sportSchema,
+  type: workoutTypeSchema,
+  title: z.string().trim().min(1, "Give the workout a title").max(140),
+  durationMin: z.number().min(5).max(1440),
+  distanceKm: z.number().min(0).max(500).nullable().optional(),
+  verticalM: z.number().min(0).max(20000).nullable().optional(),
+  intensity: z.string().trim().max(80).nullable().optional(),
+  description: z.string().trim().max(2000).default(""),
+  steps: z.array(workoutStepSchema).max(20).default([]),
+  key: z.boolean().default(false),
+  status: workoutStatusSchema.optional(),
+});
+export type WorkoutCreate = z.infer<typeof workoutCreateSchema>;
+
+export const workoutUpdateSchema = z.object({
+  date: isoDate.optional(),
+  sport: sportSchema.optional(),
+  type: workoutTypeSchema.optional(),
+  title: z.string().trim().min(1).max(140).optional(),
+  durationMin: z.number().min(5).max(1440).optional(),
+  distanceKm: z.number().min(0).max(500).nullable().optional(),
+  verticalM: z.number().min(0).max(20000).nullable().optional(),
+  intensity: z.string().trim().max(80).nullable().optional(),
+  description: z.string().trim().max(2000).optional(),
+  steps: z.array(workoutStepSchema).max(20).optional(),
+  key: z.boolean().optional(),
+  status: workoutStatusSchema.optional(),
+});
+export type WorkoutUpdate = z.infer<typeof workoutUpdateSchema>;
+
+export const weekUpdateSchema = z.object({
+  targetHours: z.number().min(0).max(40).optional(),
+  targetVerticalM: z.number().min(0).max(30000).optional(),
+  targetLongMin: z.number().min(0).max(1440).optional(),
+  isRecovery: z.boolean().optional(),
+  constraintTag: weekConstraintTagSchema.nullable().optional(),
+  maxHours: z.number().min(0).max(40).nullable().optional(),
+  constraintNote: z.string().trim().max(500).optional(),
+  notes: z.array(z.string().trim().min(1).max(300)).max(12).optional(),
+});
+export type WeekUpdate = z.infer<typeof weekUpdateSchema>;
+
+export const injuryCreateSchema = z.object({
+  bodyPart: z.string().trim().min(1, "Specify the body area").max(100),
+  severity: injurySeveritySchema.default("niggle"),
+  status: injuryStatusSchema.default("active"),
+  restrictions: z.string().trim().max(500).default(""),
+  notes: z.string().trim().max(1000).default(""),
+  reportedAt: isoDate.optional(),
+});
+export type InjuryCreate = z.infer<typeof injuryCreateSchema>;
+
+export const injuryUpdateSchema = z.object({
+  bodyPart: z.string().trim().min(1).max(100).optional(),
+  severity: injurySeveritySchema.optional(),
+  status: injuryStatusSchema.optional(),
+  restrictions: z.string().trim().max(500).optional(),
+  notes: z.string().trim().max(1000).optional(),
+  reportedAt: isoDate.optional(),
+});
+export type InjuryUpdate = z.infer<typeof injuryUpdateSchema>;
+
+export const planChangeOpSchema = z.discriminatedUnion("op", [
+  z.object({
+    op: z.literal("update_workout"),
+    workoutId: z.number().int().positive(),
+    patch: workoutUpdateSchema,
+    reason: z.string().trim().max(240).optional(),
+  }),
+  z.object({
+    op: z.literal("create_workout"),
+    workout: workoutCreateSchema,
+    reason: z.string().trim().max(240).optional(),
+  }),
+  z.object({
+    op: z.literal("delete_workout"),
+    workoutId: z.number().int().positive(),
+    reason: z.string().trim().max(240).optional(),
+  }),
+  z.object({
+    op: z.literal("update_week"),
+    weekStart: isoDate,
+    patch: weekUpdateSchema,
+    reason: z.string().trim().max(240).optional(),
+  }),
+  z.object({
+    op: z.literal("upsert_injury"),
+    injuryId: z.number().int().positive().optional(),
+    bodyPart: z.string().trim().min(1).max(100),
+    severity: injurySeveritySchema,
+    status: injuryStatusSchema,
+    restrictions: z.string().trim().max(500).default(""),
+    notes: z.string().trim().max(1000).default(""),
+  }),
+  z.object({
+    op: z.literal("resolve_injury"),
+    injuryId: z.number().int().positive(),
+    notes: z.string().trim().max(500).optional(),
+  }),
+]);
+export type PlanChangeOp = z.infer<typeof planChangeOpSchema>;
+
+export const planChangeSetSchema = z.object({
+  summary: z.string().trim().min(1).max(300),
+  ops: z.array(planChangeOpSchema).min(1).max(30),
+});
+export type PlanChangeSet = z.infer<typeof planChangeSetSchema>;
+
+export const coachThreadContextSchema = z.object({
+  weekStart: isoDate.optional(),
+  workoutId: z.number().int().positive().optional(),
+  injuryId: z.number().int().positive().optional(),
+});
+export type CoachThreadContext = z.infer<typeof coachThreadContextSchema>;
+
+export const coachCreateThreadSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  context: coachThreadContextSchema.optional(),
+});
+export type CoachCreateThread = z.infer<typeof coachCreateThreadSchema>;
+
+export const coachSendMessageSchema = z.object({
+  message: z.string().trim().min(1, "Write a message to your coach").max(4000),
+  context: coachThreadContextSchema.optional(),
+});
+export type CoachSendMessage = z.infer<typeof coachSendMessageSchema>;
+
 export const MEAL_TYPES = ["breakfast", "lunch", "dinner", "snack", "during_activity"] as const;
 export const mealTypeSchema = z.enum(MEAL_TYPES);
 export type MealType = z.infer<typeof mealTypeSchema>;

@@ -1,10 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { addDays, goalTotals, isEndurance, SPORT_ICONS, SPORT_LABELS, type CurrentPlanDto, type WorkoutStatus } from "@trailblazer/shared";
+import {
+  addDays,
+  goalTotals,
+  isEndurance,
+  SPORT_ICONS,
+  SPORT_LABELS,
+  type CurrentPlanDto,
+  type WorkoutDto,
+  type WorkoutStatus,
+} from "@trailblazer/shared";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { InjuriesPanel } from "../components/InjuriesPanel";
 import { LoadChart } from "../components/LoadChart";
 import { Badge, Button, Card } from "../components/ui";
+import { CONSTRAINT_LABELS, WeekConstraintModal } from "../components/WeekConstraintModal";
 import { WorkoutCard } from "../components/WorkoutCard";
+import { WorkoutEditorModal } from "../components/WorkoutEditorModal";
 import { api } from "../lib/api";
 import { fmtDate, fmtDuration, fmtNumber, PHASE_LABEL, todayIso } from "../lib/format";
 
@@ -48,7 +60,16 @@ function PlanView({ data }: { data: CurrentPlanDto }) {
     return weeks.length && today < weeks[0]!.weekStart ? 0 : weeks.length - 1;
   })();
   const [selected, setSelected] = useState(currentIndex);
-  const week = weeks[selected]!;
+  const [editingWeek, setEditingWeek] = useState(false);
+  const [editorState, setEditorState] = useState<
+    | { mode: "create"; date: string }
+    | { mode: "edit"; workout: WorkoutDto }
+    | null
+  >(null);
+
+  const week = weeks[selected] ?? weeks[0]!;
+  const planMinDate = weeks[0]!.weekStart;
+  const planMaxDate = addDays(weeks[weeks.length - 1]!.weekStart, 6);
 
   const daysToGo = Math.ceil((new Date(`${goal.eventDate}T00:00:00`).getTime() - new Date(`${today}T00:00:00`).getTime()) / 86_400_000);
   const endurance = week.workouts.filter(isEndurance);
@@ -61,6 +82,11 @@ function PlanView({ data }: { data: CurrentPlanDto }) {
   const setStatus = useMutation({
     mutationFn: ({ id, status }: { id: number; status: WorkoutStatus }) =>
       api(`/workouts/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["plan", "current"] }),
+  });
+
+  const deleteWorkout = useMutation({
+    mutationFn: (id: number) => api(`/workouts/${id}`, { method: "DELETE" }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["plan", "current"] }),
   });
 
@@ -78,7 +104,8 @@ function PlanView({ data }: { data: CurrentPlanDto }) {
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-xs text-rock">
-              <span aria-hidden>{goal.legs.map((l) => SPORT_ICONS[l.sport]).join(" ")}</span> {fmtDate(goal.eventDate, { weekday: "short", day: "numeric", month: "long", year: "numeric" })}
+              <span aria-hidden>{goal.legs.map((l) => SPORT_ICONS[l.sport]).join(" ")}</span>{" "}
+              {fmtDate(goal.eventDate, { weekday: "short", day: "numeric", month: "long", year: "numeric" })}
             </div>
             <h1 className="text-xl font-semibold">{goal.name}</h1>
           </div>
@@ -98,9 +125,13 @@ function PlanView({ data }: { data: CurrentPlanDto }) {
         )}
       </Card>
 
+      <InjuriesPanel injuries={data.injuries ?? []} />
+
       {summary.warnings.length > 0 && (
         <details className="rounded-2xl border border-ember/30 bg-ember/5 p-3 text-sm">
-          <summary className="cursor-pointer font-medium">⚠️ {summary.warnings.length} note{summary.warnings.length > 1 ? "s" : ""} about this plan</summary>
+          <summary className="cursor-pointer font-medium">
+            ⚠️ {summary.warnings.length} note{summary.warnings.length > 1 ? "s" : ""} about this plan
+          </summary>
           <ul className="mt-2 list-disc space-y-1 pl-5">
             {summary.warnings.map((w) => (
               <li key={w}>{w}</li>
@@ -113,29 +144,64 @@ function PlanView({ data }: { data: CurrentPlanDto }) {
         <LoadChart weeks={weeks} currentIndex={currentIndex} selectedIndex={selected} onSelect={setSelected} />
       </Card>
 
-      <div className="flex items-center justify-between gap-2">
-        <Button variant="secondary" aria-label="Previous week" disabled={selected === 0} onClick={() => setSelected(selected - 1)}>
-          ‹
-        </Button>
-        <div className="text-center">
-          <div className="font-semibold">
-            Week {selected + 1} of {weeks.length}
-            {selected === currentIndex && <span className="text-rock"> · this week</span>}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <Button variant="secondary" aria-label="Previous week" disabled={selected === 0} onClick={() => setSelected(selected - 1)}>
+            ‹
+          </Button>
+          <div className="text-center">
+            <div className="font-semibold">
+              Week {selected + 1} of {weeks.length}
+              {selected === currentIndex && <span className="text-rock"> · this week</span>}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center justify-center gap-1.5 text-xs text-rock">
+              {fmtDate(week.weekStart, { day: "numeric", month: "short" })} – {fmtDate(addDays(week.weekStart, 6), { day: "numeric", month: "short" })}
+              <Badge>{PHASE_LABEL[week.phase]}</Badge>
+              {week.isRecovery && <Badge tone="accent">recovery</Badge>}
+              {week.constraintTag && (
+                <Badge tone="warn">
+                  {CONSTRAINT_LABELS[week.constraintTag]}
+                  {week.maxHours != null ? ` · max ${fmtNumber(week.maxHours)}h` : ""}
+                </Badge>
+              )}
+            </div>
           </div>
-          <div className="mt-0.5 flex items-center justify-center gap-1.5 text-xs text-rock">
-            {fmtDate(week.weekStart, { day: "numeric", month: "short" })} – {fmtDate(addDays(week.weekStart, 6), { day: "numeric", month: "short" })}
-            <Badge>{PHASE_LABEL[week.phase]}</Badge>
-            {week.isRecovery && <Badge tone="accent">recovery</Badge>}
-          </div>
+          <Button variant="secondary" aria-label="Next week" disabled={selected === weeks.length - 1} onClick={() => setSelected(selected + 1)}>
+            ›
+          </Button>
         </div>
-        <Button variant="secondary" aria-label="Next week" disabled={selected === weeks.length - 1} onClick={() => setSelected(selected + 1)}>
-          ›
-        </Button>
+
+        <div className="flex gap-2">
+          <Button variant="secondary" className="min-h-9 flex-1 text-xs" onClick={() => setEditingWeek(true)}>
+            Edit week
+          </Button>
+          <Button
+            variant="secondary"
+            className="min-h-9 flex-1 text-xs"
+            onClick={() => navigate(`/chat?week=${week.weekStart}`)}
+          >
+            💬 Discuss week with Coach
+          </Button>
+        </div>
+
+        {week.constraintNote && (
+          <div className="rounded-xl border border-ember/25 bg-ember/5 px-3 py-2 text-xs text-neutral-800 dark:text-neutral-200">
+            <span className="font-medium">Week note:</span> {week.constraintNote}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-3 gap-2">
         {[
-          { label: "Time", value: fmtDuration(plannedMin), sub: doneMin ? `${fmtDuration(doneMin)} done` : `target ${fmtNumber(week.targetHours)} h` },
+          {
+            label: "Time",
+            value: fmtDuration(plannedMin),
+            sub: doneMin
+              ? `${fmtDuration(doneMin)} done`
+              : week.maxHours != null
+                ? `cap ${fmtNumber(week.maxHours)} h`
+                : `target ${fmtNumber(week.targetHours)} h`,
+          },
           { label: "Vertical", value: `${fmtNumber(plannedVert)} m`, sub: `target ${fmtNumber(week.targetVerticalM)} m` },
           { label: "Long day", value: week.targetLongMin ? fmtDuration(week.targetLongMin) : "–", sub: week.sports.map((s) => SPORT_ICONS[s]).join(" ") },
         ].map((t) => (
@@ -160,16 +226,32 @@ function PlanView({ data }: { data: CurrentPlanDto }) {
           const ws = week.workouts.filter((w) => w.date === date);
           return (
             <li key={date} className="space-y-1.5">
-              <div className={`text-xs font-medium uppercase tracking-wide ${date === today ? "text-pine dark:text-emerald-300" : "text-rock"}`}>
-                {fmtDate(date)} {date === today && "· today"}
+              <div className="flex items-center justify-between gap-2">
+                <div className={`text-xs font-medium uppercase tracking-wide ${date === today ? "text-pine dark:text-emerald-300" : "text-rock"}`}>
+                  {fmtDate(date)} {date === today && "· today"}
+                </div>
+                <button
+                  type="button"
+                  className="text-xs font-medium text-pine hover:underline"
+                  onClick={() => setEditorState({ mode: "create", date })}
+                >
+                  + Add
+                </button>
               </div>
               {ws.length ? (
                 ws.map((w) => (
                   <WorkoutCard
                     key={w.id}
                     workout={w}
-                    busy={setStatus.isPending}
+                    busy={setStatus.isPending || deleteWorkout.isPending}
                     onStatus={(status) => setStatus.mutate({ id: w.id, status })}
+                    onEdit={() => setEditorState({ mode: "edit", workout: w })}
+                    onAskCoach={() => navigate(`/chat?week=${week.weekStart}&workout=${w.id}`)}
+                    onDelete={() => {
+                      if (confirm(`Remove "${w.title}" from ${fmtDate(w.date)}?`)) {
+                        deleteWorkout.mutate(w.id);
+                      }
+                    }}
                   />
                 ))
               ) : (
@@ -192,6 +274,20 @@ function PlanView({ data }: { data: CurrentPlanDto }) {
           Start a new plan
         </Button>
       </div>
+
+      {editingWeek && <WeekConstraintModal week={week} onClose={() => setEditingWeek(false)} />}
+
+      {editorState && (
+        <WorkoutEditorModal
+          mode={editorState.mode}
+          weekId={week.id}
+          initialDate={editorState.mode === "create" ? editorState.date : editorState.workout.date}
+          minDate={planMinDate}
+          maxDate={planMaxDate}
+          workout={editorState.mode === "edit" ? editorState.workout : undefined}
+          onClose={() => setEditorState(null)}
+        />
+      )}
     </section>
   );
 }
