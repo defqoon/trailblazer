@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* Lock app to light mode regardless of OS/phone dark theme. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --color-pine: #1f3a2e;
   --color-moss: #4f7a5a;
@@ -9,7 +12,7 @@
 }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light only;
   /* Keep focused / scrolled-to elements clear of the sticky action button + bottom nav. */
   scroll-padding-bottom: 10rem;
 }
@@ -22,12 +25,6 @@ body {
   padding-left: env(safe-area-inset-left);
 }
 
-@media (prefers-color-scheme: dark) {
-  body {
-    @apply bg-neutral-950 text-neutral-100;
-  }
-}
-
 /* Chart roles: categorical slots 1–4 from the validated reference palette (phase order: base, build, specific, taper). */
 .viz-root {
   --viz-surface: #ffffff;
@@ -37,15 +34,4 @@ body {
   --phase-build: #eb6834;
   --phase-specific: #1baf7a;
   --phase-taper: #eda100;
-}
-@media (prefers-color-scheme: dark) {
-  .viz-root {
-    --viz-surface: #171717;
-    --viz-grid: rgb(255 255 255 / 0.1);
-    --viz-text: #c3c2b7;
-    --phase-base: #3987e5;
-    --phase-build: #d95926;
-    --phase-specific: #199e70;
-    --phase-taper: #c98500;
-  }
 }
