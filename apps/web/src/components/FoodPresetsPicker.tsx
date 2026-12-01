@@ -54,10 +54,10 @@ export function FoodPresetsPicker({
       <div className="flex items-center justify-between gap-2">
         <div>
           <h3 className="text-xs font-semibold uppercase tracking-wide text-rock">
-            Repeat a past meal
+            Past {MEAL_LABELS[activeMeal].toLowerCase()} suggestions
           </h3>
           <p className="text-[11px] text-rock">
-            Tap + Log for instant entry, or Tweak to adjust portion.
+            Mix of your most frequent & recent {MEAL_LABELS[activeMeal].toLowerCase()}s — tap + Log or Tweak.
           </p>
         </div>
         {presets.length > 4 && (
@@ -108,9 +108,6 @@ export function FoodPresetsPicker({
                       {preset.description}
                     </span>
                     {preset.count > 1 && <Badge tone="accent">×{preset.count}</Badge>}
-                    {preset.meal && preset.meal !== activeMeal && (
-                      <Badge>{MEAL_LABELS[preset.meal]}</Badge>
-                    )}
                   </div>
                   <p className="text-[11px] text-rock">
                     <strong className="text-neutral-800 dark:text-neutral-200">
