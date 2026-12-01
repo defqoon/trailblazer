@@ -151,11 +151,11 @@ describe("nutrition & food routes", () => {
     expect(wideRes.estimate.followUpQuestions).toHaveLength(2);
   });
 
-  it("returns deduplicated past meal presets ranked by frequency, recency, meal slot, and search", async () => {
-    // Log oatmeal breakfast twice (with slightly different whitespace/case) and lunch once
+  it("filters presets strictly by meal category and mixes most frequent with most recent", async () => {
     const entries = [
+      // Frequent breakfast #1 (count 3, older)
       {
-        eatenAt: "2026-11-20T08:00:00.000Z",
+        eatenAt: "2026-11-10T08:00:00.000Z",
         meal: "breakfast",
         description: "Oatmeal with soy milk and protein",
         items: [{ name: "Oatmeal", grams: 100, kcal: 370, proteinG: 13, carbsG: 66, fatG: 7 }],
@@ -165,17 +165,60 @@ describe("nutrition & food routes", () => {
         fatG: 13,
       },
       {
-        eatenAt: "2026-11-22T08:15:00.000Z",
+        eatenAt: "2026-11-12T08:15:00.000Z",
         meal: "breakfast",
         description: "  oatmeal with   soy milk and protein ",
+        items: [{ name: "Oatmeal", grams: 100, kcal: 370, proteinG: 13, carbsG: 66, fatG: 7 }],
+        kcal: 640,
+        proteinG: 41,
+        carbsG: 79,
+        fatG: 14,
+      },
+      {
+        eatenAt: "2026-11-14T08:15:00.000Z",
+        meal: "breakfast",
+        description: "Oatmeal with soy milk and protein",
         items: [{ name: "Oatmeal", grams: 100, kcal: 370, proteinG: 13, carbsG: 66, fatG: 7 }],
         kcal: 650,
         proteinG: 42,
         carbsG: 80,
         fatG: 14,
       },
+      // Frequent breakfast #2 (count 2, older)
       {
-        eatenAt: "2026-11-23T12:30:00.000Z",
+        eatenAt: "2026-11-11T08:00:00.000Z",
+        meal: "breakfast",
+        description: "Greek yogurt parfait",
+        items: [],
+        kcal: 420,
+        proteinG: 30,
+        carbsG: 45,
+        fatG: 10,
+      },
+      {
+        eatenAt: "2026-11-15T08:00:00.000Z",
+        meal: "breakfast",
+        description: "Greek yogurt parfait",
+        items: [],
+        kcal: 430,
+        proteinG: 31,
+        carbsG: 46,
+        fatG: 10,
+      },
+      // Most recent breakfast (count 1, newest)
+      {
+        eatenAt: "2026-11-28T08:30:00.000Z",
+        meal: "breakfast",
+        description: "Avocado sourdough toast with eggs",
+        items: [],
+        kcal: 540,
+        proteinG: 26,
+        carbsG: 44,
+        fatG: 28,
+      },
+      // Lunch entry (must NOT appear when meal=breakfast)
+      {
+        eatenAt: "2026-11-29T12:30:00.000Z",
         meal: "lunch",
         description: "Grilled chicken quinoa bowl",
         items: [{ name: "Chicken breast", grams: 180, kcal: 300, proteinG: 55, carbsG: 0, fatG: 6 }],
@@ -191,19 +234,24 @@ describe("nutrition & food routes", () => {
       expect(r.status).toBe(201);
     }
 
-    // Default ranking: repeated breakfast (count 2, latest kcal 650) comes before 1-off lunch
-    const res = await call("/food/presets");
-    expect(res.status).toBe(200);
-    const data = (await res.json()) as FoodPresetsResponseDto;
-    expect(data.presets.length).toBeGreaterThanOrEqual(2);
-    expect(data.presets[0]?.description).toBe("oatmeal with   soy milk and protein");
-    expect(data.presets[0]?.count).toBe(2);
-    expect(data.presets[0]?.kcal).toBe(650);
+    // Breakfast filter must ONLY return breakfast meals, interleaved: most frequent -> most recent -> 2nd most frequent
+    const breakfastRes = await call("/food/presets?meal=breakfast");
+    expect(breakfastRes.status).toBe(200);
+    const breakfastData = (await breakfastRes.json()) as FoodPresetsResponseDto;
+    expect(breakfastData.presets.every((p) => p.meal === "breakfast")).toBe(true);
+    expect(breakfastData.presets.map((p) => p.description)).toEqual([
+      "Oatmeal with soy milk and protein",
+      "Avocado sourdough toast with eggs",
+      "Greek yogurt parfait",
+    ]);
+    expect(breakfastData.presets[0]?.count).toBe(3);
+    expect(breakfastData.presets[0]?.kcal).toBe(650);
 
-    // Meal filter prioritizes matching slot first
+    // Lunch filter returns ONLY lunch meals
     const lunchRes = await call("/food/presets?meal=lunch");
     expect(lunchRes.status).toBe(200);
     const lunchData = (await lunchRes.json()) as FoodPresetsResponseDto;
+    expect(lunchData.presets).toHaveLength(1);
     expect(lunchData.presets[0]?.description).toBe("Grilled chicken quinoa bowl");
 
     // Search filter matches description or item name

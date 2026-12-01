@@ -747,7 +747,8 @@ foodRoutes.get("/ai/usage", async (c) => {
 });
 
 /**
- * Return deduplicated past meals ranked by frequency & recency for 1-tap re-logging.
+ * Return deduplicated past meals filtered to the requested meal category (when provided)
+ * and interleaved as a mix of most frequent and most recent for 1-tap re-logging.
  */
 foodRoutes.get("/food/presets", async (c) => {
   const mealParam = c.req.query("meal");
@@ -757,14 +758,23 @@ foodRoutes.get("/food/presets", async (c) => {
   const rawLimit = Number(c.req.query("limit"));
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50, Math.round(rawLimit)) : 20;
 
-  const rows = await getDb(c.env.DB)
-    .select()
-    .from(foodEntries)
-    .orderBy(desc(foodEntries.eatenAt), desc(foodEntries.id))
-    .limit(500);
+  const db = getDb(c.env.DB);
+  const rows = mealFilter
+    ? await db
+        .select()
+        .from(foodEntries)
+        .where(eq(foodEntries.meal, mealFilter))
+        .orderBy(desc(foodEntries.eatenAt), desc(foodEntries.id))
+        .limit(500)
+    : await db
+        .select()
+        .from(foodEntries)
+        .orderBy(desc(foodEntries.eatenAt), desc(foodEntries.id))
+        .limit(500);
 
   const grouped = new Map<string, FoodPresetDto>();
   for (const row of rows) {
+    if (row.status === "estimating" || row.status === "error") continue;
     const key = normalizeMealKey(row.description);
     if (!key) continue;
     const existing = grouped.get(key);
@@ -798,26 +808,36 @@ foodRoutes.get("/food/presets", async (c) => {
     );
   }
 
-  const nowMs = Date.now();
-  const score = (p: FoodPresetDto): number => {
-    const eatenMs = Date.parse(p.lastEatenAt);
-    const ageDays = Number.isFinite(eatenMs) ? Math.max(0, (nowMs - eatenMs) / 86_400_000) : 30;
-    const recencyBonus = Math.max(0, 14 - ageDays) * 0.5;
-    return p.count * 10 + recencyBonus;
-  };
+  // Interleave most frequent and most recent so the top suggestions always show a balanced mix.
+  const byFrequent = [...presets].sort(
+    (a, b) => b.count - a.count || b.lastEatenAt.localeCompare(a.lastEatenAt),
+  );
+  const byRecent = [...presets].sort(
+    (a, b) => b.lastEatenAt.localeCompare(a.lastEatenAt) || b.count - a.count,
+  );
 
-  presets.sort((a, b) => {
-    if (mealFilter) {
-      const aMatch = a.meal === mealFilter ? 1 : 0;
-      const bMatch = b.meal === mealFilter ? 1 : 0;
-      if (aMatch !== bMatch) return bMatch - aMatch;
+  const mixed: FoodPresetDto[] = [];
+  const seen = new Set<string>();
+  let fi = 0;
+  let ri = 0;
+  let pickFrequent = true;
+
+  while (mixed.length < limit && (fi < byFrequent.length || ri < byRecent.length)) {
+    const source = pickFrequent ? byFrequent : byRecent;
+    let idx = pickFrequent ? fi : ri;
+    while (idx < source.length && seen.has(source[idx]!.key)) idx++;
+    if (idx < source.length) {
+      const item = source[idx]!;
+      seen.add(item.key);
+      mixed.push(item);
+      idx++;
     }
-    const diff = score(b) - score(a);
-    if (diff !== 0) return diff;
-    return b.lastEatenAt.localeCompare(a.lastEatenAt);
-  });
+    if (pickFrequent) fi = idx;
+    else ri = idx;
+    pickFrequent = !pickFrequent;
+  }
 
-  return c.json({ presets: presets.slice(0, limit) } satisfies FoodPresetsResponseDto);
+  return c.json({ presets: mixed } satisfies FoodPresetsResponseDto);
 });
 
 foodRoutes.delete("/food/entries/:id", async (c) => {
